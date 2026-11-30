@@ -27,7 +27,7 @@ MONEY_FORMAT = '#,##0.00;[Red](#,##0.00)'
 # separador decimal isolado que o formato #,##0.###### gerava no pt-BR.
 QUANTITY_FORMAT = "General"
 QUANTITY_INTEGER_FORMAT = "General"
-EXPORT_SCHEMA_VERSION = "2026-11-30.1-BAIXAS-R16"
+EXPORT_SCHEMA_VERSION = "2026-11-30.2-BAIXAS-R17"
 PERCENT_FORMAT = '0.00%;[Red](0.00%)'
 
 # Formato homologado: cabeçalho da OP repetido e, à direita, a mesma
@@ -611,7 +611,7 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
                            f"{ops_meta['periodo_inicio']} a {ops_meta['periodo_fim']}"))
         labels.extend([
             ("Vermelho · Resultado", "Alerta ativo na conferência"),
-            ("Âmbar · Resultado", "Observação de lote com total atendido ou etapa em acompanhamento"),
+            ("Âmbar · Resultado", "Observação: troca de lote, duplicidade confirmada ou etapa em acompanhamento"),
             ("Contagem dos produtos", "Cada lote do produto na OP é uma linha distinta"),
         ])
         write_trace_sheet(wb.workbook, labels)
