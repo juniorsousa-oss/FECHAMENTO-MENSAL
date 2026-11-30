@@ -923,6 +923,8 @@ def _details(model, item):
     if item.get("alertas"):
         message = "\n\n".join(item["alertas"])
         st.error(message)
+    elif item.get("resultado_lote") == lot_conference.CONFIRMED_DUPLICATE:
+        st.info("Baixa duplicada confirmada na revisão. Não é pendência de baixa.")
     elif item.get("divergencia_lote_informativa"):
         st.info(
             "OBSERVAÇÃO DE LOTE: a quantidade total baixada atende à "
@@ -1127,7 +1129,7 @@ def _ops(model, view, token):
                             st.info("Esta OP não possui materiais na fonte.")
                         st.caption(
                             "Uma linha por OP, produto e lote. Vermelho: alerta ativo. "
-                            "Âmbar: troca de lote com total atendido ou etapa em acompanhamento."
+                            "Âmbar: observação (troca de lote, duplicidade confirmada ou etapa em acompanhamento)."
                         )
                     st.markdown(
                         '<div class="fm-issue-mobile-hint">Deslize a tabela horizontalmente para consultar todas as colunas.</div>',
