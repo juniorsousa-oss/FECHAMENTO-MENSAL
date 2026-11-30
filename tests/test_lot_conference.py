@@ -506,10 +506,53 @@ class LotReportTests(unittest.TestCase):
         lots = result["lot_items"].set_index("lote")
         self.assertEqual(lots.loc["064083", "pendente"], 0)
         self.assertEqual(lots.loc["064083", "pendente_demanda_produto"], 150)
-        self.assertTrue(lots.loc["064083", "divergente"])
+        self.assertFalse(lots.loc["064083", "divergente"])
+        self.assertTrue(lots.loc["064083", "divergencia_lote_informativa"])
         self.assertEqual(lots.loc["062069", "baixada"], 750)
-        self.assertEqual(lots.loc["062069", "resultado_lote"], lot_conference.OPS_ONLY)
+        self.assertTrue(lots.loc["062069", "lote_somente_ops"])
+        self.assertEqual(lots.loc["062069", "resultado_lote"], lot_conference.LOT_SWAP_CONFIRMED)
         self.assertEqual(lots.loc["", "resultado_lote"], stages.AGUARDANDO_SEPARACAO)
+        self.assertIn("Demanda ainda não atendida na OP/produto: 150", lots.loc["064083", "detalhe_resultado_lote"])
+
+    def test_partial_conference_of_900_and_separate_unseparated_item(self):
+        item = mes("064083", 900)
+        item["Código"] = "00010285"
+        item["Qtd. atendida"] = 750
+        actual_issue = {**move("062069", 750), "codigo": "00010285"}
+        other = mes("", 300, confirmed=False)
+        other["Código"] = "06000055"
+        other["Qtd. atendida"] = 0
+        result = model([item, other], [actual_issue])
+        relevant = result["lot_items"].set_index(["codigo", "lote"])
+        correct = relevant.loc[("00010285", "064083")]
+        actual = relevant.loc[("00010285", "062069")]
+        unseparated = relevant.loc[("06000055", "")]
+        self.assertEqual((correct.necessaria, correct.separada, correct.conferida, correct.baixada, correct.pendente),
+                         (900, 750, 750, 0, 0))
+        self.assertEqual((correct.pendente_demanda_produto, actual.baixada), (150, 750))
+        for row in (correct, actual):
+            self.assertEqual(row.resultado_lote, lot_conference.LOT_SWAP_CONFIRMED)
+            self.assertTrue(row.divergencia_lote_informativa)
+            self.assertFalse(row.divergente)
+        self.assertEqual(unseparated.resultado_lote, stages.AGUARDANDO_SEPARACAO)
+        self.assertEqual(unseparated.pendente_demanda_produto, 300)
+        self.assertEqual(reports.issue_rows(result, alerts_only=True), [])
+        with BytesIO(reports.export_issues(result)) as data:
+            wb = load_workbook(data, data_only=True)
+            try:
+                for row in wb.active.iter_rows(min_row=2):
+                    if row[-1].value == lot_conference.LOT_SWAP_CONFIRMED:
+                        self.assertTrue(row[-1].fill.fgColor.rgb.endswith("FFF3D6"))
+            finally:
+                wb.close()
+
+    def test_unidentified_lot_still_requires_verification(self):
+        item = mes("064083", 900)
+        item["Qtd. atendida"] = 750
+        result = model([item], [move("", 750)])
+        relevant = result["lot_items"].set_index("lote")
+        self.assertNotEqual(relevant.loc["064083", "resultado_lote"], lot_conference.LOT_SWAP_CONFIRMED)
+        self.assertTrue(relevant.loc["064083", "divergente"])
 
     def test_real_00702282_shows_all_57_and_does_not_flag_exact_lot(self):
         result = model(
