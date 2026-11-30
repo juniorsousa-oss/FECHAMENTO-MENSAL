@@ -10,6 +10,7 @@ import streamlit as st
 from ui import section_surface
 
 import issue_check_ui as issue
+import kardex_group_config as kardex_groups
 import movement_analysis_ui as movement
 import movement_store
 import movements as mv
@@ -485,6 +486,12 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
                         if frame.empty:
                             raise _SemDados("Nenhuma movimentação KARDEX corresponde ao recorte.")
                         trace.extend(_kardex_trace(model, frame, start, end))
+                        profile = group_config.get("planilha_setta")
+                        if profile and kardex_groups.planilha_mask(frame, group_config).any():
+                            trace.extend([
+                                ("Regras de classificação SETTA válidas desde", profile["inicio"]),
+                                ("Produtos na lista de consumo 520/550", len(profile["codigos_consumo"])),
+                            ])
                         data = reports.export_kardex(
                             frame, group_config,
                             summary_only=extra["summary_only"], trace=trace)

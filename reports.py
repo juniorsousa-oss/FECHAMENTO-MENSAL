@@ -642,8 +642,7 @@ def filtered_kardex(frame: pd.DataFrame, start: date | None = None, end: date | 
         if group_config is None:
             raise ValueError("O filtro de grupos exige o cadastro gerencial atualizado.")
         import kardex_group_config as gc
-        owner = gc.group_owner(group_config)
-        named = filtered["tes"].astype(str).str.zfill(3).map(owner).fillna(gc.UNASSIGNED)
+        named = gc.group_series(filtered, group_config)
         filtered = filtered.loc[named.isin(group_names)]
     return filtered.copy()
 

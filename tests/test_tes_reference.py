@@ -14,6 +14,7 @@ DESCRIPTIONS = {
     "020": "ENTRADA",
     "030": "ENTRADA DE CUSTO",
     "040": "ENTRADA DE ADEQUAÇÃO",
+    "144": "ESTORNO DE DEVOLUÇÃO",
     "520": "SAÍDA",
     "540": "SAÍDA DE CUSTO",
     "550": "SAÍDA DE ADEQUAÇÃO",
@@ -23,7 +24,7 @@ DESCRIPTIONS = {
 
 
 class TESReferenceTests(unittest.TestCase):
-    def test_nine_descriptions_are_exact_and_override_base(self):
+    def test_confirmed_descriptions_are_exact_and_override_base(self):
         self.assertEqual(mv.tes_overrides(), DESCRIPTIONS)
         rules = mv.rules()
         self.assertEqual(rules["modo"], "CADASTRO_TES_SOMENTE")
@@ -58,15 +59,15 @@ class TESReferenceTests(unittest.TestCase):
                    valor_saida="100", qtd_saida="2") for code in DESCRIPTIONS
         ]
         frame = mv.build_model([imported(movements)])["frame"]
-        self.assertEqual(len(frame), 9)
+        self.assertEqual(len(frame), len(DESCRIPTIONS))
         self.assertEqual(
             frame["descricao_tes"].tolist(),
             [DESCRIPTIONS[code] for code in frame["tes"]],
         )
         self.assertNotIn("tipo_tm", frame.columns)
         self.assertTrue((frame["grupo_analise"] == "").all())
-        self.assertEqual(frame["valor_saida"].sum(), 900)
-        self.assertEqual(frame["qtd_saida"].sum(), 18)
+        self.assertEqual(frame["valor_saida"].sum(), 100 * len(DESCRIPTIONS))
+        self.assertEqual(frame["qtd_saida"].sum(), 2 * len(DESCRIPTIONS))
 
     def test_missing_tes_uses_explicit_ni_not_guess(self):
         from test_movement_analysis import record, imported

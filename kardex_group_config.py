@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import re
 import uuid
+from datetime import date
 
 import requests
 
@@ -185,7 +186,39 @@ def validated(data: dict, known_tes: set[str] | None = None) -> dict:
                 raise ValueError("Regra executável cadastrada mais de uma vez.")
             rule_names.add(rule_id)
         ids.add(ident); condition_names[title.casefold()] = rule_id or ident; condition["nome"] = title
-    return {"versao": 7, "grupos": output["grupos"], "condicoes": output["condicoes"]}
+    result = {"versao": 7, "grupos": output["grupos"], "condicoes": output["condicoes"]}
+    profile = output.get("planilha_setta")
+    if profile is not None:
+        if not isinstance(profile, dict):
+            raise ValueError("Configuração das regras da planilha inválida.")
+        start = str(profile.get("inicio") or "")
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-01", start):
+            raise ValueError("As regras da planilha devem começar no primeiro dia da competência.")
+        date.fromisoformat(start)
+        labels = profile.get("subgrupos_tes")
+        if not isinstance(labels, dict) or any(
+            not normalize_tes(code) or code != normalize_tes(code) or not isinstance(name, str) or not 1 <= len(name.strip()) <= 80
+            for code, name in labels.items()
+        ):
+            raise ValueError("Subgrupos-base por TES inválidos.")
+        codes = profile.get("codigos_consumo")
+        if not isinstance(codes, list) or len(codes) > 10000 or any(
+            not isinstance(code, str) or not re.fullmatch(r"[0-9]{8}", code) for code in codes
+        ):
+            raise ValueError("Lista de códigos de consumo inválida.")
+        additions = profile.get("tes_incluidas", [])
+        if not isinstance(additions, list) or any(
+            not isinstance(code, str) or not normalize_tes(code) or code != normalize_tes(code)
+            for code in additions
+        ):
+            raise ValueError("TES incluídas pela planilha inválidas.")
+        result["planilha_setta"] = {
+            "inicio": start,
+            "subgrupos_tes": {code: name.strip() for code, name in labels.items()},
+            "codigos_consumo": sorted(set(codes)),
+            "tes_incluidas": sorted(set(additions)),
+        }
+    return result
 
 def create_group(data: dict, name: str, *, known_tes: set[str]) -> dict:
     updated = validated(data, known_tes)
@@ -256,12 +289,28 @@ def delete_condition(data: dict, ident: str, *, known_tes: set[str]) -> dict:
 def group_owner(data: dict) -> dict[str, str]:
     return {code: group["nome"] for group in data["grupos"] for code in group["tes"]}
 
+def planilha_mask(frame, data: dict):
+    import pandas as pd
+    profile = data.get("planilha_setta")
+    if not profile or "data" not in frame:
+        return pd.Series(False, index=frame.index)
+    return frame["data"].astype("string").str[:10].ge(profile["inicio"]).fillna(False)
+
+
+def group_series(frame, data: dict):
+    tes = frame["tes"].astype(str).str.zfill(3)
+    group = tes.map(group_owner(data)).fillna(UNASSIGNED)
+    profile = data.get("planilha_setta")
+    if profile:
+        group = group.mask(~planilha_mask(frame, data) & tes.isin(profile["tes_incluidas"]), UNASSIGNED)
+    return group
+
+
 def summarize(frame, data: dict):
     """Uma movimentação por grupo; SEM GRUPO recebe todas as TES não vinculadas."""
     import movements as mv
-    by_code = group_owner(data)
     work = frame.copy()
-    work["grupo_usuario"] = work["tes"].map(by_code).fillna(UNASSIGNED)
+    work["grupo_usuario"] = group_series(work, data)
     summary = mv.summarize(work, ["grupo_usuario"])
     summary["tes_distintas"] = work.groupby("grupo_usuario")["tes"].nunique().reindex(summary["grupo_usuario"]).to_numpy()
     return summary

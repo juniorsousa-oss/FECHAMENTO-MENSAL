@@ -117,15 +117,20 @@ def save_registry(changes: dict[str, list[str]]) -> dict:
     return verified
 
 
-def apply_confirmed(frame: pd.DataFrame, registry: dict | None) -> pd.DataFrame:
-    """O residual sem confirmação é MATERIAL DE CONSUMO, nunca ajuste real."""
+def apply_confirmed(frame: pd.DataFrame, registry: dict | None, *,
+                    reclassify: bool = True) -> pd.DataFrame:
+    """Registra confirmações físicas; só a visão legada reclassifica o residual."""
     out = frame.copy()
     out["ajuste_confirmado"] = False
     out["ajuste_reclassificado_consumo"] = False
     if out.empty:
         return out
     approved = normalize_registry(registry)["meses"]
-    residual = out["subgrupo_usuario"].eq(STOCK_ADJUSTMENT)
+    allowed = set().union(*(set(values) for values in approved.values())) if approved else set()
+    if not reclassify and not allowed:
+        return out
+    residual = (out["subgrupo_usuario"].eq(STOCK_ADJUSTMENT) if reclassify
+                else pd.Series(True, index=out.index))
     # A regra revisada inicia em outubro/2026. Não reescrever
     # competências históricas anteriores sem inventário validado.
     if "data" in out.columns:
@@ -137,11 +142,12 @@ def apply_confirmed(frame: pd.DataFrame, registry: dict | None) -> pd.DataFrame:
                           r.get("tes"), r.get("documento")),
         axis=1,
     )
-    allowed = set().union(*(set(values) for values in approved.values())) if approved else set()
     confirmed = keys.isin(allowed)
     confirmed_indexes = confirmed.index[confirmed]
     rejected_indexes = confirmed.index[~confirmed]
     out.loc[confirmed_indexes, "ajuste_confirmado"] = True
+    if not reclassify:
+        return out
     out.loc[rejected_indexes, "ajuste_reclassificado_consumo"] = True
     out.loc[rejected_indexes, "subgrupo_usuario"] = CONSUMPTION
     out.loc[rejected_indexes, "condicao_id"] = "kardex_consumo_sem_ajuste_confirmado"

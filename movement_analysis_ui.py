@@ -900,9 +900,14 @@ def _catalog(frame):
 
     st.markdown("**Prioridade das condições**")
     st.caption("A primeira condição atendida define o subgrupo.")
-    from kardex_conditions import TEMPLATES, TEMPLATE_BY_RULE
+    from kardex_conditions import SETTA_TEMPLATES, TEMPLATES, TEMPLATE_BY_RULE
+    profile = config.get("planilha_setta")
+    templates = SETTA_TEMPLATES if profile else TEMPLATES
+    if profile:
+        st.caption(f"Regras da planilha desde {_br_date(profile['inicio'])} · "
+                   f"{len(profile['codigos_consumo'])} produtos marcados como consumo para 520/550.")
     unregistered = [
-        item for item in TEMPLATES
+        item for item in templates
         if item["id"] not in {condition["id"] for condition in config["condicoes"]}
     ]
     if unregistered:
