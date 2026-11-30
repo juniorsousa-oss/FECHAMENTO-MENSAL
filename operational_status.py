@@ -11,7 +11,7 @@ import re
 
 import pandas as pd
 
-VERSION = "2026-11-09.2"
+VERSION = "2026-11-30.1-CONSUMO-CHAPA-XADREZ"
 EPS = Decimal("0.000001")
 ZERO = Decimal(0)
 
@@ -39,6 +39,10 @@ LOTE_AUSENTE_OPS = "BAIXA SEM LOTE NO RELATÓRIO OPS"
 BAIXA_ACIMA_NECESSIDADE = "PRODUTO COM BAIXA MAIOR QUE A NECESSIDADE"
 MATERIAL_CONSUMO = "MATERIAL DE CONSUMO"
 FLUXO_BARRAS = "FLUXO DE BARRAS"
+
+# Exceção aprovada exclusivamente para a conferência de baixas e seus
+# relatórios. Não altera CADASTROS, o tipo original, nem regras do Kardex.
+ISSUE_CONSUMABLE_CODES = frozenset({"06000055"})
 
 FINAL_STAGES = frozenset({FINALIZADO_PATIO, FINALIZADO_ENTREGUE, NF_EMITIDA, FINALIZADO, REPORTADO})
 ALERT_RESULTS = frozenset({
@@ -238,7 +242,9 @@ def apply(model: dict, master_records: dict[str, dict] | None = None,
             if model.get("baixas_fonte") == "OPS" and model.get("history_available")
             else max(expected - net, ZERO)
         )
-        tipo = _normalized(types.get(_text(item.get("codigo")), "NI"))
+        product_code = _text(item.get("codigo"))
+        tipo = ("II" if product_code in ISSUE_CONSUMABLE_CODES
+                else _normalized(types.get(product_code, "NI")))
         item_lots = lots.get(item["item_id"], set())
         # Endereços alternativos só aparecem quando o G9-PROD não consegue
         # atender toda a quantidade SEPARADA, nunca apenas por saldo positivo.

@@ -72,6 +72,24 @@ def model(lines, ops, *, with_prices=True, stocks=None, master=None):
 
 
 class LotReportTests(unittest.TestCase):
+    def test_exact_checkered_sheet_consumable_without_alert_or_kardex_override(self):
+        sheet = {**mes("060743", 300, confirmed=False), "Código": "06000055",
+                 "Descrição": "CHAPA XADREZ 3000 MM X 1200 MM X 3,175 MM", "Qtd. necessária": 450}
+        neighbor = {**sheet, "Código": "06000056"}
+        unexpected = {**move(LOT_B, 20), "codigo": "06000055"}
+        result = model([sheet, neighbor], [unexpected], master={
+            "condicao": "FINALIZADO", "nota_fiscal": "10349", "data_faturamento": "11/11/2026",
+        })
+        scope = result["lot_items"]
+        material = scope.loc[scope["codigo"].eq("06000055")]
+        self.assertEqual(set(material["resultado_lote"]), {stages.MATERIAL_CONSUMO})
+        self.assertFalse(material["divergente"].any())
+        qty = material.loc[material["lote"].eq("060743")].iloc[0]
+        self.assertEqual((qty["necessaria"], qty["separada"], qty["conferida"]), (450, 300, 0))
+        other = scope.loc[scope["codigo"].eq("06000056")]
+        self.assertFalse(other["resultado_lote"].eq(stages.MATERIAL_CONSUMO).any())
+        self.assertTrue(other["divergente"].any())
+
     def test_reviewed_duplicate_is_amber_and_changes_restore_alert(self):
         seed = [move(LOT_A, 5), {**move(LOT_A, 5, "2026-10-08"),
                                 "tipo_movimento": "RE1", "tes": "999"}]
@@ -520,13 +538,13 @@ class LotReportTests(unittest.TestCase):
         item["Qtd. atendida"] = 750
         actual_issue = {**move("062069", 750), "codigo": "00010285"}
         other = mes("", 300, confirmed=False)
-        other["Código"] = "06000055"
+        other["Código"] = "06000056"
         other["Qtd. atendida"] = 0
         result = model([item, other], [actual_issue])
         relevant = result["lot_items"].set_index(["codigo", "lote"])
         correct = relevant.loc[("00010285", "064083")]
         actual = relevant.loc[("00010285", "062069")]
-        unseparated = relevant.loc[("06000055", "")]
+        unseparated = relevant.loc[("06000056", "")]
         self.assertEqual((correct.necessaria, correct.separada, correct.conferida, correct.baixada, correct.pendente),
                          (900, 750, 750, 0, 0))
         self.assertEqual((correct.pendente_demanda_produto, actual.baixada), (150, 750))

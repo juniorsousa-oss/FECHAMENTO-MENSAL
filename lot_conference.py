@@ -19,7 +19,7 @@ import operational_status as status
 
 ZERO = Decimal("0")
 EPS = Decimal("0.000001")
-VERSION = "2026-11-30.3-LOTES-OPS-OBSERVACAO"
+VERSION = "2026-11-30.4-LOTES-OPS-CONSUMO"
 
 LOT_SWAP_OK = "TROCA DE LOTE · TOTAL ATENDIDO"
 LOT_SWAP_CONFIRMED = "TROCA DE LOTE · CONFERIDO BAIXADO"
@@ -244,9 +244,8 @@ def _result_category(canonical: str, detail: str, *,
     Preserva a explicação completa separadamente em detalhe_resultado_lote
     para auditoria e evidência. A classificação e os cálculos não mudam.
     """
-    if canonical == "SEM DEMANDA OU MOVIMENTAÇÃO NO LOTE":
-        # Não sobrescrever a categoria neutra com uma divergência herdada
-        # de outros lotes do mesmo produto.
+    if canonical in ("SEM DEMANDA OU MOVIMENTAÇÃO NO LOTE", status.MATERIAL_CONSUMO):
+        # Uma linha neutra ou de consumo não herda alerta de outro lote.
         return canonical
     if ambiguity:
         return "DIVERGÊNCIA DE LOTES — PENDÊNCIA A APURAR"
