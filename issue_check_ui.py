@@ -1109,45 +1109,6 @@ def _ops(model, view, token):
                                             key="fm_issue_material_scope_" + number)
                             if mode == "Com alerta":
                                 group = alerts_only
-                        if st.toggle(
-                            "PRÉVIA DO EXCEL · MESMO FORMATO DA CONFERÊNCIA",
-                            key="fm_issue_excel_preview_" + number, value=False,
-                        ):
-                            from reports import OP_COLUMNS, issue_detail_rows
-                            prices, price_meta = _optional_catalog_prices()
-                            preview = issue_detail_rows(
-                                {**model, "catalog_prices": prices}, {number},
-                            )
-                            if price_meta.get("erro"):
-                                st.caption(
-                                    "Valor previsto da baixa indisponível: "
-                                    + str(price_meta["erro"])
-                                )
-                            preview_df = pd.DataFrame(
-                                [values for values, _ in preview],
-                                columns=OP_COLUMNS,
-                            )
-                            if not preview_df.empty:
-                                colors = [
-                                    _result_style({
-                                        "Resultado": values[-1],
-                                        "divergente": alert,
-                                    })
-                                    for values, alert in preview
-                                ]
-                                styled_preview = preview_df.style.apply(
-                                    lambda _: colors, axis=0, subset=["Resultado"]
-                                )
-                                st.dataframe(
-                                    styled_preview, hide_index=True, width="stretch",
-                                    height=_grid_height(len(preview_df)), row_height=_GRID_ROW_HEIGHT,
-                                )
-                            else:
-                                st.info("Esta OP não possui materiais na fonte.")
-                            st.caption(
-                                "Uma linha por OP, produto e lote. Vermelho: alerta ativo. "
-                                "Âmbar: observação (troca de lote, duplicidade confirmada ou etapa em acompanhamento)."
-                            )
                         st.markdown(
                             '<div class="fm-issue-mobile-hint">Deslize a tabela horizontalmente para consultar todas as colunas.</div>',
                             unsafe_allow_html=True,
