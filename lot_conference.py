@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+import hashlib
+import json
 
 import pandas as pd
 
@@ -17,7 +19,7 @@ import operational_status as status
 
 ZERO = Decimal("0")
 EPS = Decimal("0.000001")
-VERSION = "2026-11-30.1-LOTES-OPS-E-ALERTAS"
+VERSION = "2026-11-30.2-LOTES-OPS-DUPLICIDADE"
 
 LOT_SWAP_OK = "TROCA DE LOTE · TOTAL ATENDIDO"
 CONFERENCE_NOTE = "BAIXA ACIMA DA CONFERÊNCIA · TOTAL ATENDIDO"
@@ -25,6 +27,91 @@ OPS_ONLY = "BAIXA EM LOTE NÃO PREVISTO"
 OPS_WITHOUT_LOT = "BAIXA SEM LOTE NO OPS"
 NET_RETURN = "DEVOLUÇÃO SUPERIOR À BAIXA NO LOTE"
 TOTAL_EXCESS = "BAIXA TOTAL ACIMA DA NECESSIDADE"
+CONFIRMED_DUPLICATE = "BAIXA DUPLICADA CONFIRMADA · OBSERVAÇÃO"
+
+# Revisão de novembro aprovada em 30/11/2026: OP 26017801003 e item
+# 00702282 da OP 26025402003. Aprovação vinculada à evidência exata
+# e à necessidade do MES, não à OP em si. Alteração de lote, documento,
+# quantidade, movimento ou demanda exige nova revisão.
+_REVIEWED_OPS = frozenset({"26017801003", "26025402003"})
+_REVIEWED_DUPLICATES = frozenset({
+    "e6c112050372b4f7293acfb87be19ca6f0b4982268505986e31ae2fdcf5cd789",
+    "07c0b88bbbdc8145bba2c200f414f377d02b35d168de80185fb2d0116a3bb438",
+    "ee77082b63ec83db98e82ef0e8be6fb1f382b3f916c2879e32d29b0ab1b0d8e1",
+    "51b02a15290e02c2762fd58d3e5da90a7c5cb90251c0686d34c569bd030ab27e",
+    "9dbf4f16308ec9dcea32bcf48bcd6c98cc5e70576c451c225d5a405fc28a994d",
+    "3b7c7837dd45788b7b2af141d49c5f3a3539270e65a90e3e80acbec92bbec23b",
+    "c4b596cc24e5fcaedff3edc72fc02ec44da195103e45affb9b3944702e701415",
+    "8d072f4c35e1020bf339c076bdec1855b4e71879fa9565161f0e59e90edeebfa",
+    "351144f21be64c7b29aa1363594cd5d5155a1c623429f5c13db0121a17f410e8",
+    "7fd7c3eb93bd59a236cf7f67530b2ca4de1011cb0ba9472ed459aa7394c608a5",
+    "0b2dd1744c2018954c61fed6553dda4a4befa38ef748df3d83bfe76f4a77261d",
+    "afca6a9468351d124dee9cf8e6fd398aa43fcf62f251c5cf7b5f508ad6512775",
+    "a468b16e6dfe2d496d9066f6f0c1b4006e8212c90152e3235ffb699284cdeb3c",
+    "a580d84977bfe03335a79eabb76d4879f2fb36631d574993a77129042564df2e",
+    "57e23af426e87b64bc03a3d5a4c99d4dfea751848d3d2b0eacfc8c6fa88d0f27",
+    "16ccd04902ad603a39dfa21344519b6725cf30397e1d9a2aa2290a893009c654",
+    "c4fb3af2986cb274a6ef355125dcc566977fca79319baedff27dc787a32831c8",
+    "5f0895202b54fe3230f502f11d8ffbef1386df0be1766c0971f9e318e5f84bd1",
+    "acc231b93b6344f0413290f4099511417bc6842feb1a4bb243b394446c26df14",
+    "cb2839e9f221f6115d7aec058cb29e20554da561aaad3b298cab54c0cc9d4c49",
+    "1bb465d290a4834ced3e2c94eaf860fbdf668c341352f9e67440e5a8b5d9549a",
+    "2082aa94aa2259453572869ba20585fa2c2be18db6ccae89514de55830765ba6",
+    "c99032ad8771af3ae11d9b8c9ea400ba75f7cd3e2f7a2200a31c3b0a3e45fae3",
+    "4cf8c808698b5da5134eca27270773314f565ea4eff3c72bb7cd42aa87c7ceb7",
+    "3451cfd53bbb2e9557a786ec4cf3275f35e83a8b6c61c266a56e11b0137b25cf",
+    "01498ac0dc073cdcc6f35b5b6227249586c413af41fb7e1c888841203f0b69c1",
+    "2b6a5653889df3eeb08bd68515e469320a8709f80c8c38d832921bc11761ec13",
+    "24bb9327526c5ada91ae02d41d0d99a7be7ee5ca9c6566b39e950bfd828d00e7",
+    "71d89cf13c943f56258f63202ec49e081735267da1658594fbd0c5b07c0f4112",
+    "b2b3aba5e357ffde6cd348693209743609b4eed8e7096d551ee89942dc00bbc7",
+    "ad7265ffc802c5b22c228484adcf6ff322b49a22dd839ae22f47af1b60f76f61",
+    "d52136f31079177d77399bab37572ff9508d7c4b436ce63ca95350c6d0d93416",
+    "6f777221c9c22a1b48a6ee09265a61e6c70fe8ff266abcc447c39da76e68e5c1",
+    "a7cffc8abe9b58e04ec33e888d9c0ee9f7f8642229ca9670d0ab3ed23cfcfda3",
+    "1866cdc5a7fc2714b5255832ad64f9b6384e8c877fce6a9e06b5b8dc3b08551d",
+    "473f54fc32b08dcc71b8fd7378c085adf0e6be8e5b3d3d8232d617496a619dad",
+    "57acd3f3b890cb2bca349c2cc6d3950b792372e7d5ee49ef4dbbf5d3dca5cb64",
+    "d8892ab57865d0058dda20fe304e8093a9de34ace12156283af48a3cf58b4deb",
+    "97f6b77e1baed292c078da165c3e14d5467701ac9599ccaaacbed993bbafa57f",
+    "a94e92319748cf5ded1b5e0fe561a5e5e6242c2f486e45f2fcee3e32c6928561",
+    "084d3e8ed4d7d70213c49aa8ba5451d922d34c36cfb197271458d187a15448af",
+    "6703d2390801c85a77f11c7511eb49cf850fad42202c5547fd608a5797bf08ee",
+    "7578b9b9dee4fed426187ffa690db88ef89b48ce1deeebfdde9b445f8940c93a",
+    "3fd35fbc4c66ae2ae3b449944fdb246b5df7f361d997e20ed76a95c5f5b59c28",
+    "ec7bb1cb35ad982a96a4ba8a338a5a80d0d4dec6e851e426ea4084ab9f2718d4",
+    "4817540f0fc61ea78b13a15dccd4362f8793f17b47507f1c27bb3de31ef83622",
+    "5341746b3912b5f2e6a4e7b5169bb7e1eaf8ed433e77b3253f191844291a15c5",
+    "7bab2c4ab5ccb17f6a94a90bca2deefa07e851fcd86f57898e80d6e7ceea5775",
+    "9f6e1fc732a4a960b215584b0b4c7c796c44936230135c303418acac07fd89ff",
+    "8dcfb1e3e3c05a44800ec3faa234695b560f4a5ebf804ad928850490b2902c47",
+    "8241870fba16d57d58887e73652757793ba9c1f14230f3b120b6e5ed40cdffbd",
+    "ac112f87c94cca2a6ce60f62503ec33d56048bd2c953dbd8a542d4d0a6cebcde",
+    "d9c8d36fae73abe0d6f4f42db0ee6b74b9f4508e77c0db5b5351d51a518e663a",
+    "f1a8c245ec63a8b8c85cf8d138233b509c26873e812f026724e016cbc294cf59",
+    "5d89ce8ebe6644af1c5859a0a99a20338980a5e7ea1f4fb9c760901808634d9c",
+    "c64fa97e75e16ea392e4a196b8b0ecfc63293bfec6e69c8979d0f3bdea1808bf",
+    "e2531474787d2b9fac0522ecfcd81e382b8dc5ab1dc6e0a19ffa9a7843165519",
+    "e8c6ee368234e7c810f92109c70625d0668a0dfb9bfb57761fae55502b345772",
+})
+
+
+def _movement_evidence(movement, quantity):
+    return (
+        _lot(movement.get("lote")),
+        str(movement.get("data") or ""),
+        str(movement.get("tipo_movimento") or ""),
+        str(movement.get("tes") or ""),
+        str(movement.get("documento") or ""),
+        format(quantity.normalize(), "f"),
+    )
+
+
+def _review_signature(op, code, required, evidence):
+    body = [op, code, format(required.normalize(), "f"), sorted(evidence)]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False,
+                                     separators=(",", ":")).encode()).hexdigest()
+
 
 # As mesmas categorias recebem atenção âmbar na tela e na exportação.
 # Não usar quantidade ou status de alerta para decidir a cor desses resultados.
@@ -34,7 +121,7 @@ ATTENTION_RESULTS = frozenset({
     "BAIXA A MAIOR NESTE LOTE",
     "BAIXA A MENOR NESTE LOTE",
     "DIVERGÊNCIA DE LOTE",
-    LOT_SWAP_OK, CONFERENCE_NOTE,
+    LOT_SWAP_OK, CONFERENCE_NOTE, CONFIRMED_DUPLICATE,
 })
 LOT_RESULT_CATEGORIES = frozenset({
     "BAIXA A MAIOR NESTE LOTE",
@@ -225,6 +312,8 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
     }
     known = bool(model.get("history_available"))
     by_issued = defaultdict(lambda: ZERO)
+    review_evidence = defaultdict(list)
+    review_ops = _REVIEWED_OPS if model.get("baixas_fonte") == "OPS" else ()
     if known:
         for movement in model.get("movements") or []:
             if movement.get("natureza") not in (
@@ -235,10 +324,11 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
                    str(movement.get("codigo") or ""),
                    _lot(movement.get("lote")))
             if key[0] and key[1]:
-                by_issued[key] += (
-                    _valid_qty(movement.get("qtd_saida"))
-                    - _valid_qty(movement.get("qtd_entrada"))
-                )
+                qty = (_valid_qty(movement.get("qtd_saida"))
+                       - _valid_qty(movement.get("qtd_entrada")))
+                by_issued[key] += qty
+                if key[0] in review_ops:
+                    review_evidence[key[:2]].append(_movement_evidence(movement, qty))
 
     grouped = defaultdict(list)
     for key in key_order:
@@ -307,6 +397,11 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
         )
         quantity_met = known and abs(required_total - issued_total) <= EPS
         total_excess = known and issued_total - required_total > EPS
+        evidence = review_evidence.get(product)
+        reviewed_duplicate = bool(
+            total_excess and pending_total == ZERO and evidence
+            and _review_signature(op, code, required_total, evidence) in _REVIEWED_DUPLICATES
+        )
         for key in keys + [(op, code, lot) for lot in extra_lots]:
             _, _, lot = key
             ops_only = key not in by_key
@@ -363,6 +458,12 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
                               f"{required_total} necessário na OP/produto. {detail}")
                     divergent = True
                     lot_difference = False
+                    if reviewed_duplicate:
+                        canonical = outcome = CONFIRMED_DUPLICATE
+                        detail = (f"{CONFIRMED_DUPLICATE}: {issued_total} baixado para "
+                                  f"{required_total} necessário na OP/produto. "
+                                  "Quantidades originais mantidas; não gera nova baixa.")
+                        divergent = False
                 elif has_cross_lot and quantity_met:
                     if lot and qty_issued > info["conferida"] + EPS and abs(
                         qty_issued - info["necessaria"]
