@@ -132,6 +132,7 @@ class IssueCheckUITests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(headers(), before)
             self.assertEqual(len(app.dataframe), 1)
+            self.assertFalse(any("PRÉVIA DO EXCEL" in t.label for t in app.toggle))
             self.assertEqual(get_value(), label)
             self.assertEqual(len(app.expander), 1)
         app.button(key=before[1][0]).click().run()
