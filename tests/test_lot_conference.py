@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 from openpyxl import load_workbook
@@ -70,6 +71,39 @@ def model(lines, ops, *, with_prices=True, stocks=None, master=None):
 
 
 class LotReportTests(unittest.TestCase):
+    def test_reviewed_duplicate_is_amber_and_changes_restore_alert(self):
+        seed = [move(LOT_A, 5), {**move(LOT_A, 5, "2026-10-08"),
+                                "tipo_movimento": "RE1", "tes": "999"}]
+        evidence = [lot_conference._movement_evidence(row, Decimal(row["quantidade"]))
+                    for row in seed]
+        signature = lot_conference._review_signature(OP, CODE, Decimal(5), evidence)
+
+        def load(items, ops):
+            result = model(items, ops)
+            return result, result["lot_items"].iloc[0]
+
+        with patch.object(lot_conference, "_REVIEWED_OPS", {OP}), patch.object(
+            lot_conference, "_REVIEWED_DUPLICATES", {signature}
+        ):
+            result, line = load([mes(LOT_A, 5)], list(reversed(seed)))
+            self.assertEqual(line.resultado_lote, lot_conference.CONFIRMED_DUPLICATE)
+            self.assertEqual((line.baixada, line.necessaria, line.pendente), (10, 5, 0))
+            self.assertFalse(line.divergente)
+            self.assertEqual(line.alertas, [])
+            self.assertEqual(result["lot_ops"].iloc[0].divergencias, 0)
+            output = load_workbook(BytesIO(reports.export_issues(result))).active
+            self.assertEqual(output.cell(2, 25).value, lot_conference.CONFIRMED_DUPLICATE)
+            self.assertTrue(output.cell(2, 25).fill.fgColor.rgb.endswith("FFF3D6"))
+
+            for items, ops in (
+                ([mes(LOT_A, 5)], [seed[0], {**seed[1], "documento": "NOVO"}]),
+                ([mes(LOT_A, 5)], [seed[0], {**seed[1], "quantidade": "6"}]),
+                ([mes(LOT_A, 6)], seed),
+            ):
+                _, alert = load(items, ops)
+                self.assertEqual(alert.resultado_lote, lot_conference.TOTAL_EXCESS)
+                self.assertTrue(alert.divergente)
+
     def test_conference_with_stock_at_g9_waits_without_false_alert(self):
         row = mes(LOT_A, 5)
         stock = [{
