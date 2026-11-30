@@ -332,6 +332,8 @@ def build_cb_protheus_movement_report(
             }
         )
 
+    import setta_excel as brand
+
     report = pd.DataFrame(rows)
     output = io.BytesIO()
 
@@ -340,11 +342,11 @@ def build_cb_protheus_movement_report(
             writer,
             index=False,
             sheet_name="MOVIMENTAÇÃO PROTHEUS",
+            startrow=brand.HEADER_ROW - 1,
         )
 
         ws = writer.book["MOVIMENTAÇÃO PROTHEUS"]
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
+
 
         widths = {
             "A": 18,
@@ -372,7 +374,10 @@ def build_cb_protheus_movement_report(
         money_format = 'R$ #,##0.00;[Red]R$ -#,##0.00'
         unit_money_format = 'R$ #,##0.0000;[Red]R$ -#,##0.0000'
 
-        for row_idx in range(2, ws.max_row + 1):
+        brand.banner(ws, "Movimentação Protheus  /  Chapas e barramentos", ws.max_column,
+                     f"Competência {competencia:%m/%Y}")
+        brand.apply_table(ws)
+        for row_idx in range(brand.HEADER_ROW + 1, ws.max_row + 1):
             for col_idx in [7, 8, 9, 10, 11, 13]:
                 ws.cell(row_idx, col_idx).number_format = qty_format
             ws.cell(row_idx, 14).number_format = unit_money_format
@@ -2577,6 +2582,8 @@ def export_tp_png(
     config: dict,
 ) -> bytes:
     """Gera um resumo mensal compacto e pronto para envio à contabilidade."""
+    import setta_excel as brand
+
     width = 1100
     outer = 24
     header_h = 96
@@ -2624,14 +2631,12 @@ def export_tp_png(
     y3 = body_bottom + total_h
 
     border = "#c9ced6"
-    dark = "#111827"
+    dark = "#" + brand.CHARCOAL
     muted = "#667085"
-    header_bg = "#f0f2f5"
-    month_bg = "#5f6670"
-    type_bg = "#f6f7f9"
-    row_bg = "#ffffff"
-    total_bg = "#e5e7eb"
-    red = "#ef4444"
+    header_bg = "#" + brand.CHARCOAL
+    month_bg = "#" + brand.HEADER
+    total_bg = "#FFE7A0"
+    accent = "#" + brand.YELLOW
 
     title_font = _export_font(34, True)
     month_font = _export_font(20, True)
@@ -2658,9 +2663,10 @@ def export_tp_png(
     draw.rectangle((x0, y1 - 14, x3, y1), fill=header_bg)
 
     # Detalhe da marca
-    draw.rectangle((x0, y0, x0 + 5, y1), fill=red)
+    draw.rectangle((x0, y1 - 6, x3, y1), fill=accent)
 
     logo_area_right = x0 + 285
+    draw.rectangle((x0+8, y0+8, logo_area_right-12, y1-12), fill="#FFFFFF")
     draw.line(
         (logo_area_right, y0 + 18, logo_area_right, y1 - 18),
         fill=border,
@@ -2706,7 +2712,7 @@ def export_tp_png(
         (title_x, title_y),
         title,
         font=title_font,
-        fill=dark,
+        fill="#FFFFFF",
     )
 
     # Cabeçalho da tabela
@@ -2741,7 +2747,7 @@ def export_tp_png(
     final_total = 0.0
 
     y = y2
-    for tp in ordered_types:
+    for index, tp in enumerate(ordered_types):
         initial_value = (
             dimension_value(
                 lookup,
@@ -2763,8 +2769,7 @@ def export_tp_png(
             initial_total += float(initial_value)
         final_total += float(final_value)
 
-        draw.rectangle((x0, y, x1, y + row_h), fill=type_bg)
-        draw.rectangle((x1, y, x3, y + row_h), fill=row_bg)
+        draw.rectangle((x0, y, x3, y + row_h), fill="#" + (brand.ZEBRA if index % 2 else brand.WHITE))
 
         # TP centralizado
         bbox = draw.textbbox((0, 0), tp, font=type_font)

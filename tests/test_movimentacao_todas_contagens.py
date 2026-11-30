@@ -40,7 +40,7 @@ items = [
     {**base, "codigo": "B", "fisico": 23, "diferenca_qtd": 3, "previsao_valor": 30},
     {**base, "codigo": "C", "fisico": 18, "diferenca_qtd": -2, "previsao_valor": -20},
 ]
-frame = pd.read_excel(io.BytesIO(export(items, date(2026, 10, 1))))
+frame = pd.read_excel(io.BytesIO(export(items, date(2026, 10, 1))), header=3)
 frame["CÓDIGO"] = frame["CÓDIGO"].astype(str)
 by_code = frame.set_index("CÓDIGO")
 
@@ -97,7 +97,7 @@ assert extra["fisico"] == 5, extra
 assert extra["saldo_fechamento"] is None
 assert extra["diferenca_qtd"] == 0
 assert "HISTÓRICA" in extra["situacao_contagem"]
-legacy_report = pd.read_excel(io.BytesIO(export(legacy, date(2026, 9, 1))))
+legacy_report = pd.read_excel(io.BytesIO(export(legacy, date(2026, 9, 1))), header=3)
 assert len(legacy_report) == 2
 legacy_row = legacy_report.loc[legacy_report["CÓDIGO"] == "B"].iloc[0]
 assert legacy_row["AÇÃO PROTHEUS"] == "SEM MOVIMENTAÇÃO"

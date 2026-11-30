@@ -192,16 +192,21 @@ def parse_orange_marked_excel(content: bytes) -> list[dict]:
             rows = root.findall("m:sheetData/m:row", NS)
             if not rows:
                 continue
-            header = {
-                re.match(r"[A-Z]+", c.attrib["r"]).group(): _get_text(c, strings)
-                for c in rows[0].findall("m:c", NS)
-            }
-            if (
-                header.get("G", "").strip().upper() == "SUBGRUPO"
-                and header.get("M", "").strip().upper() == "DOCUMENTO"
-                and header.get("B", "").strip().upper() in ("CÓDIGO", "CODIGO")
-            ):
-                match = rows
+            # Aceita tanto o relatório histórico (cabeçalho na primeira
+            # linha) quanto o novo relatório com as faixas de identificação.
+            for index, row in enumerate(rows[:8]):
+                header = {
+                    re.match(r"[A-Z]+", c.attrib["r"]).group(): _get_text(c, strings)
+                    for c in row.findall("m:c", NS)
+                }
+                if (
+                    header.get("G", "").strip().upper() == "SUBGRUPO"
+                    and header.get("M", "").strip().upper() == "DOCUMENTO"
+                    and header.get("B", "").strip().upper() in ("CÓDIGO", "CODIGO")
+                ):
+                    match = rows[index:]
+                    break
+            if match is not None:
                 break
         if match is None:
             raise ValueError("Aba Movimentações sem o layout A:M esperado (Subgrupo na coluna G).")

@@ -119,7 +119,7 @@ class GeneralBaseTests(unittest.TestCase):
         wb = load_workbook(BytesIO(blob), read_only=True, data_only=True)
         try:
             self.assertEqual(wb.sheetnames, ["Conferência de Baixas"])
-            cells = list(wb.active.values)
+            cells = list(wb.active.values)[3:]
             self.assertEqual(cells[0], tuple(reports.OP_COLUMNS))
             self.assertEqual(len(cells), 2)
             self.assertEqual(cells[1][0], "26017801001")

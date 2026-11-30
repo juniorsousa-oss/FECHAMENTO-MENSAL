@@ -352,10 +352,10 @@ with patch.object(ui, "_groups_read", lambda: st.session_state.test_catalog), \
                                     read_only=True)
         self.assertEqual(wb.sheetnames, ["Grupos e TES", "Por OP", "Movimentações"])
         ledger = wb["Movimentações"]
-        self.assertEqual(ledger["F1"].value, "Grupo")
-        self.assertEqual(ledger["G1"].value, "Subgrupo")
-        self.assertEqual(len(list(ledger.iter_rows(values_only=True))), 5)
-        self.assertEqual(wb["Por OP"]["A2"].value, "OP00001234567")
+        self.assertEqual(ledger["F4"].value, "Grupo")
+        self.assertEqual(ledger["G4"].value, "Subgrupo")
+        self.assertEqual(len(list(ledger.iter_rows(min_row=4, values_only=True))), 5)
+        self.assertEqual(wb["Por OP"]["A5"].value, "OP00001234567")
         wb.close()
 
 

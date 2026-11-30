@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import re
+import hashlib
+from calendar import monthrange
+from collections import Counter
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 import pandas as pd
@@ -10,6 +15,7 @@ import inventory_db as db
 import kardex_adjustments as adjustments
 
 CONFIG_KEY = "fm_acuracia_estoque_v1"
+INICIO_INTEGRACAO = "2026-11"
 
 
 def accuracy(total: int, adjustments: int) -> float:
@@ -33,16 +39,65 @@ def load() -> dict:
     return obj if isinstance(obj, dict) else {}
 
 
-def save_month(month: str, total: int, count: int, note: str = "") -> dict:
+def _comprovante_kardex(month: str, confirmed: list, model: dict) -> dict:
+    start = date.fromisoformat(month + "-01")
+    end = start.replace(day=monthrange(start.year, start.month)[1])
+    if end > datetime.now(ZoneInfo("America/Sao_Paulo")).date():
+        raise ValueError("Aguarde o término da competência antes de gravar o indicador final.")
+    if not confirmed or any(key.split("|")[1] != "S2" for key in confirmed):
+        raise ValueError("É necessário confirmar movimentos de ajuste do Kardex S2 antes de gravar.")
+    covers = [
+        (str(scope["periodo_inicio"]), str(scope["periodo_fim"]))
+        for scope in model.get("coverage_metas", [])
+        if scope.get("competencia") == month and scope.get("armazem") == "S2"
+    ]
+    days = ((start + timedelta(days=i)).isoformat() for i in range(end.day))
+    if any(not any(first <= day <= last for first, last in covers) for day in days):
+        raise ValueError(f"O Kardex vigente do S2 precisa cobrir de {start:%d/%m} a {end:%d/%m}, sem dias faltantes.")
+    frame = model["frame"]
+    scope = frame.loc[frame["armazem"].eq("S2") & frame["data"].astype(str).str[:7].eq(month)]
+    evidence = Counter(
+        adjustments.row_key(r.data, r.codigo, r.armazem, r.tes, r.documento)
+        for r in scope.itertuples(index=False)
+    )
+    if any(evidence[key] != 1 for key in confirmed):
+        raise ValueError("Há ajustes confirmados sem correspondência única no Kardex vigente do S2.")
+    return {
+        "ajustes_sha256": hashlib.sha256("\n".join(sorted(confirmed)).encode("utf-8")).hexdigest(),
+        "base_s2_validada": True,
+    }
+
+
+def _modelo_vigente():
+    import movement_analysis_ui as movement
+    # Não use a lista cacheada de imports para validar um fechamento.
+    sources = movement.store.list_imports()
+    tokens = tuple((i["chave"], i.get("atualizado_em", ""), i.get("meta") or {}) for i in sources)
+    return movement._model(tokens, movement.mv.rules()["versao"] + movement.history.VERSION)
+
+
+def save_month(month: str, total: int, count: int, note: str = "", *, estoque_validado=False) -> dict:
     if not re.fullmatch(r"\d{4}-\d{2}", month):
         raise ValueError("Competência inválida.")
+    date.fromisoformat(month + "-01")
     rate = accuracy(int(total), int(count))
-    confirmed = adjustments.load_registry().get("meses", {}).get(month)
+    registered = adjustments.load_registry().get("meses", {}).get(month)
+    proof = {}
+    if month >= INICIO_INTEGRACAO:
+        if not estoque_validado:
+            raise ValueError("Confirme o total consolidado do Analítico S2 no último dia do mês.")
+        confirmed = [key for key in (registered or []) if key.split("|")[1] == "S2"]
+        if not confirmed:
+            raise ValueError("Nenhum ajuste confirmado do Kardex S2 foi informado nesta competência.")
+        proof = _comprovante_kardex(month, confirmed, _modelo_vigente())
+    else:
+        confirmed = registered
     if confirmed is not None and len(confirmed) != int(count):
         raise ValueError(
             f"O indicador informa {count} ajustes, mas o KARDEX possui "
             f"{len(confirmed)} movimentos confirmados. Regularize antes de gravar."
         )
+    load.clear()
     current = load()
     months = dict(current.get("meses") or {})
     months[month] = {
@@ -53,6 +108,7 @@ def save_month(month: str, total: int, count: int, note: str = "") -> dict:
         "status": "FECHADO",
         "armazem": "S2",
         "observacao": str(note or "").strip()[:400],
+        **proof,
     }
     data = {"versao": 1, "meses": months}
     db.rpc("fm_salvar_configuracao",
@@ -105,7 +161,8 @@ def render() -> None:
     else:
         st.info("Nenhum indicador de acurácia registrado.")
 
-    options = sorted(set(records) | set(registry.get("meses") or {}), reverse=True)
+    today = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m")
+    options = sorted({today} | set(records) | set(registry.get("meses") or {}), reverse=True)
     if not options:
         options = ["2026-10"]
     with st.expander("REGISTRAR OU CORRIGIR INDICADOR", expanded=False):
@@ -115,9 +172,12 @@ def render() -> None:
             key="fm_accuracy_month",
         )
         data = records.get(month) or {}
-        verified_count = len((registry.get("meses") or {}).get(month, []))
+        confirmed = (registry.get("meses") or {}).get(month)
+        integrated = month >= INICIO_INTEGRACAO
+        verified_count = len([k for k in (confirmed or []) if not integrated or k.split("|")[1] == "S2"])
+        reference = str(verified_count) if confirmed is not None else "não informados"
         st.caption(
-            f"Ajustes confirmados no KARDEX para {month}: {verified_count}. "
+            f"Ajustes confirmados no KARDEX S2 para {month}: {reference}. "
             "Para alterar essa relação, utilize Configurações → Alimentadores → Ajustes de Estoque."
         )
         with st.form("fm_accuracy_save"):
@@ -127,17 +187,21 @@ def render() -> None:
             )
             count = st.number_input(
                 "Ajustes confirmados", min_value=0, step=1,
-                value=int(data.get("ajustes_confirmados") or verified_count),
+                value=verified_count if integrated else int(data.get("ajustes_confirmados") or verified_count),
+                disabled=integrated,
             )
             note = st.text_input(
                 "Observação", value=str(data.get("observacao") or ""),
             )
+            validado = (st.checkbox(
+                "Conferi este total no Analítico final: códigos distintos com saldo consolidado positivo no S2."
+            ) if integrated else False)
             submit = st.form_submit_button("GRAVAR INDICADOR DE ACURÁCIA",
                                            type="primary")
         if submit:
             try:
-                save_month(month, int(total), int(count), note)
-                st.success("Indicador de acurácia gravado e conferido.")
+                save_month(month, int(total), int(count), note, estoque_validado=validado)
+                st.success("Indicador gravado. A Gestão Operacional lê a acurácia desta competência pelo Fechamento.")
                 st.rerun()
             except Exception as exc:
                 st.error("Indicador não gravado: " + str(exc))

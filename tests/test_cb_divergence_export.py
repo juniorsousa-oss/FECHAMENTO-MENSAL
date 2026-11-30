@@ -88,7 +88,7 @@ class DivergenceExportTests(unittest.TestCase):
             self.assertEqual(sheet["P7"].value, -5.4)
             self.assertIn("A5:", sheet.auto_filter.ref)
             self.assertEqual(sheet.freeze_panes, "C6")
-            self.assertIn("NÃO É UMA CARGA PROTHEUS", sheet["A2"].value)
+            self.assertIn("NÃO É UMA CARGA PROTHEUS", sheet["A3"].value)
         finally:
             workbook.close()
 

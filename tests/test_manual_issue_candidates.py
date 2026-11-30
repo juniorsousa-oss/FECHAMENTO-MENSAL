@@ -189,15 +189,15 @@ class ManualIssueCandidatesTests(unittest.TestCase):
         try:
             sheet = book.active
             self.assertEqual(sheet.title, "Baixas Manuais Candidatas")
-            labels = [cell.value for cell in sheet[1]]
+            labels = [cell.value for cell in sheet[4]]
             self.assertIn("Documento KARDEX", labels)
             self.assertIn("CR", labels)
             self.assertIn("Quantidade manual", labels)
             self.assertIn("Linha de origem", labels)
             self.assertIn("ID movimentação", labels)
             self.assertNotIn("Lote", labels)
-            self.assertEqual(sheet.max_row, 2)
-            values = [cell.value for cell in sheet[2]]
+            self.assertEqual(sheet.max_row, 5)
+            values = [cell.value for cell in sheet[5]]
             self.assertEqual(values[labels.index("Documento KARDEX")], "DOC-01")
             self.assertEqual(values[labels.index("OP candidata")], ONE)
             self.assertEqual(values[labels.index("Quantidade manual")], 5)

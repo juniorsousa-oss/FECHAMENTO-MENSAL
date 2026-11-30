@@ -21,8 +21,8 @@ class ReportsTests(unittest.TestCase):
         saved = load_workbook(BytesIO(wb.save()), read_only=True, data_only=True)
         try:
             values = list(saved.active.values)
-            self.assertEqual([r[0] for r in values[1:]], [100, 100, 0, -2, 3.25])
-            for number in range(2, 7):
+            self.assertEqual([r[0] for r in values[4:]], [100, 100, 0, -2, 3.25])
+            for number in range(5, 10):
                 self.assertEqual(saved.active[f"A{number}"].number_format, "General")
         finally:
             saved.close()
@@ -126,9 +126,9 @@ class ReportsTests(unittest.TestCase):
         )
         try:
             rows = list(wb.active.values)
-            self.assertEqual(len(rows), 4)
-            self.assertEqual({r[0] for r in rows[1:]}, only_billing)
-            self.assertEqual(len(rows[0]), 25)
+            self.assertEqual(len(rows), 7)
+            self.assertEqual({r[0] for r in rows[4:]}, only_billing)
+            self.assertEqual(len(rows[3]), 25)
         finally:
             wb.close()
         with_activity = reports.selection_diagnostics(
@@ -211,25 +211,25 @@ class ReportsTests(unittest.TestCase):
             self.assertEqual(excel.sheetnames, ["Conferência de Baixas"])
             ws = excel.active
             self.assertEqual(ws.max_column, 25)
-            self.assertEqual(ws.max_row, 3)
-            self.assertEqual([c.value for c in ws[1]], reports.OP_COLUMNS)
+            self.assertEqual(ws.max_row, 6)
+            self.assertEqual([c.value for c in ws[4]], reports.OP_COLUMNS)
             # O Excel representa string vazia como célula vazia (None).
-            self.assertEqual([c.value for c in ws[2]], [
+            self.assertEqual([c.value for c in ws[5]], [
                 None if value == "" else value for value in records[0][0]
             ])
-            self.assertEqual([c.value for c in ws[3]], [
+            self.assertEqual([c.value for c in ws[6]], [
                 None if value == "" else value for value in records[1][0]
             ])
-            self.assertIsNone(ws["Y2"].fill.patternType)
-            self.assertEqual(ws["Y3"].fill.patternType, "solid")
-            self.assertTrue(ws["Y3"].fill.fgColor.rgb.endswith("FDE8E8"))
-            self.assertEqual(ws["U3"].value, 43.52)
-            self.assertIn("0.00", ws["U3"].number_format)
-            self.assertIsNone(ws["U2"].value)
-            self.assertEqual(ws["M2"].number_format, "General")
-            self.assertEqual(ws["T3"].number_format, "General")
-            self.assertEqual(ws.freeze_panes, "B2")
-            self.assertEqual(ws.auto_filter.ref, "A1:Y3")
+            self.assertIsNone(ws["Y5"].fill.patternType)
+            self.assertEqual(ws["Y6"].fill.patternType, "solid")
+            self.assertTrue(ws["Y6"].fill.fgColor.rgb.endswith("FDE8E8"))
+            self.assertEqual(ws["U6"].value, 43.52)
+            self.assertIn("0.00", ws["U6"].number_format)
+            self.assertIsNone(ws["U5"].value)
+            self.assertEqual(ws["M5"].number_format, "General")
+            self.assertEqual(ws["T6"].number_format, "General")
+            self.assertEqual(ws.freeze_panes, "B5")
+            self.assertEqual(ws.auto_filter.ref, "A4:Y6")
         finally:
             excel.close()
 
@@ -356,10 +356,10 @@ class ReportsTests(unittest.TestCase):
         try:
             ws = wb.active
             self.assertEqual(ws.max_column, 25)
-            self.assertEqual(ws["U2"].value, 87.50)
-            self.assertEqual(ws["Y2"].fill.patternType, "solid")
-            self.assertTrue(ws["Y2"].fill.fgColor.rgb.endswith("FFF3D6"))
-            self.assertIn("0.00", ws["U2"].number_format)
+            self.assertEqual(ws["U5"].value, 87.50)
+            self.assertEqual(ws["Y5"].fill.patternType, "solid")
+            self.assertTrue(ws["Y5"].fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertIn("0.00", ws["U5"].number_format)
         finally:
             wb.close()
 
@@ -435,7 +435,7 @@ class ReportsTests(unittest.TestCase):
         try:
             self.assertEqual(wb.sheetnames, [
                 "Resumo Geral", "Por Armazém", "Por Tipo", "Evolução Mensal"])
-            self.assertIsNone(list(wb["Evolução Mensal"].values)[1][1])
+            self.assertIsNone(list(wb["Evolução Mensal"].values)[4][1])
         finally:
             wb.close()
 

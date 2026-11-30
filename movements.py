@@ -508,51 +508,41 @@ def export_excel(frame: pd.DataFrame, group_config: dict | None = None, *,
     """
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
-    from openpyxl.styles import Alignment, Font, NamedStyle, PatternFill
+    from openpyxl.styles import NamedStyle
     from openpyxl.utils import get_column_letter
     import kardex_group_config as gc
     import kardex_conditions as conditions
+    import setta_excel as brand
 
     original_config = group_config if group_config is not None else gc.empty()
     config = gc.validated(original_config)
     config["_ajustes_confirmados"] = original_config.get("_ajustes_confirmados") or {}
-    owner = gc.group_owner(config)
     active = conditions.classify(effective(frame), config)
     wb = Workbook(write_only=True)
-    title_color = "111827"
-    group_color = "E9EFF8"
-    detail_color = "F8FAFC"
-    total_color = "D9E6F5"
+    scope = ""
+    if not active.empty:
+        first, last = (date.fromisoformat(str(active["data"].agg(f))[:10]) for f in ("min", "max"))
+        scope = f"{first:%d/%m/%Y} a {last:%d/%m/%Y}"
     money_format = '#,##0.00;[Red](#,##0.00)'
     quantity_format = '#,##0.000###;[Red](#,##0.000###)'
     counters = {}
     style_cache = {}
 
-    def style_for(kind, indented, highlighted, number_format):
-        key = (kind, indented, highlighted, number_format)
+    def style_for(kind, padding, highlighted, number_format, shade, align, multiline):
+        key = (kind, padding, highlighted, number_format, shade, align, multiline)
         if key not in style_cache:
-            shared = NamedStyle(
-                name=f"Setta {len(style_cache) + 1}",
-                font=Font(name="Arial", size=10, bold=kind in ("header", "group", "total"),
-                          color="FFFFFF" if kind == "header" else title_color),
-                alignment=Alignment(vertical="center", wrap_text=kind == "header",
-                                    indent=1 if indented else 0),
-                number_format=number_format,
-            )
-            fill_color = "FFCC99" if highlighted else {
-                "header": title_color, "group": group_color, "total": total_color, "child": detail_color
-            }.get(kind)
-            if fill_color:
-                shared.fill = PatternFill("solid", fgColor=fill_color)
+            shared = NamedStyle(name=f"Setta {len(style_cache) + 1}", number_format=number_format)
+            if highlighted:
+                kind = "adjustment"
+            brand.apply(shared, kind, shade=shade, horizontal=align, padding=padding, multiline=multiline)
             wb.add_named_style(shared)
             style_cache[key] = shared
         return style_cache[key]
 
     def start_sheet(name: str, headers: list[str], widths: list[int], *, outline: bool = False):
         sheet = wb.create_sheet(name)
-        counters[name] = 0
-        sheet.freeze_panes = "B2"
-        sheet.sheet_view.showGridLines = False
+        counters[name] = brand.HEADER_ROW - 1
+        sheet.freeze_panes = f"B{brand.HEADER_ROW + 1}"
         if outline:
             sheet.sheet_properties.outlinePr.summaryBelow = False
             sheet.sheet_properties.outlinePr.showSummaryRight = False
@@ -560,6 +550,7 @@ def export_excel(frame: pd.DataFrame, group_config: dict | None = None, *,
             sheet.sheet_format.outlineLevelRow = 2
         for index, width in enumerate(widths, 1):
             sheet.column_dimensions[get_column_letter(index)].width = width
+        brand.banner(sheet, "Kardex  /  " + name, len(headers), scope, streaming=True)
         write(sheet, headers, style="header")
         return sheet
 
@@ -572,10 +563,7 @@ def export_excel(frame: pd.DataFrame, group_config: dict | None = None, *,
             sheet.row_dimensions[number].hidden = True
         if collapsed:
             sheet.row_dimensions[number].collapsed = True
-        if style == "header":
-            sheet.row_dimensions[number].height = 30
-        elif style in ("group", "total"):
-            sheet.row_dimensions[number].height = 24
+        height = 34 if style == "header" else 24 if style in ("group", "total") else 22
         filled = []
         for index, item in enumerate(values, 1):
             if item is not None and not isinstance(item, (list, dict)) and pd.isna(item):
@@ -596,8 +584,19 @@ def export_excel(frame: pd.DataFrame, group_config: dict | None = None, *,
                 fmt = cell.number_format
             else:
                 fmt = "General"
-            cell.style = style_for(style, bool(level and index == 1), index == highlight_col, fmt)
+            numeric = isinstance(item, (int, float, Decimal))
+            multiline = style != "header" and isinstance(item, str) and len(item) > 30
+            if multiline:
+                height = max(height, brand.row_height(item, sheet.column_dimensions[get_column_letter(index)].width))
+            cell.style = style_for(
+                "body" if style in ("detail", "child") else style,
+                2 if multiline else 1, index == highlight_col, fmt,
+                brand.ZEBRA if number % 2 == 0 else brand.WHITE,
+                "center" if style == "header" or index in date_cols else "right" if numeric else "left",
+                multiline,
+            )
             filled.append(cell)
+        sheet.row_dimensions[number].height = height
         sheet.append(filled)
 
     # 01 — Grupo -> Subgrupo -> TES (ambos níveis recolhíveis no Excel).
@@ -725,7 +724,7 @@ def export_excel(frame: pd.DataFrame, group_config: dict | None = None, *,
                 str(row.tipo_analise), str(row.documento),
             ], date_cols=(1,), money_cols=(8, 9),
                highlight_col=7 if bool(row.ajuste_confirmado) else None)
-    ledger_sheet.auto_filter.ref = f"A1:M{max(counters['Movimentações'], 1)}"
+    ledger_sheet.auto_filter.ref = f"A{brand.HEADER_ROW}:M{counters['Movimentações']}"
 
     return serialized()
 
