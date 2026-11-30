@@ -105,6 +105,27 @@ class FallbackFonteGeralTests(unittest.TestCase):
 
 
 class IssueCheckUITests(unittest.TestCase):
+    def test_switching_op_keeps_headers_and_only_one_details_table(self):
+        app = AppTest.from_string(PROGRAM, default_timeout=20).run()
+        next(x for x in app.selectbox if x.label == "Mostrar").set_value("Todos")
+        next(b for b in app.button if b.label == "Buscar").click().run()
+        def headers():
+            return [(b.key, b.label) for b in app.button if b.key and b.key.startswith("fm_issue_select_")]
+        def get_value():
+            return app.dataframe[0].value.iloc[0]["Descrição"]
+        before = headers()
+        self.assertEqual(len(before), 2)
+        for index, label in ((0, "MATERIAL CONFIRMADO"), (1, "OUTRO MATERIAL")):
+            app.button(key=before[index][0]).click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(headers(), before)
+            self.assertEqual(len(app.dataframe), 1)
+            self.assertEqual(get_value(), label)
+            self.assertEqual(len(app.expander), 1)
+        app.button(key=before[1][0]).click().run()
+        self.assertEqual(headers(), before)
+        self.assertEqual(len(app.dataframe), 0)
+
     def test_op_filters_material_evidence_and_export(self):
         app = AppTest.from_string(PROGRAM, default_timeout=20).run()
         self.assertFalse(app.exception)
