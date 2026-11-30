@@ -1,0 +1,113 @@
+"""Classificação da planilha Setta, independente do ajuste físico."""
+import unittest
+from copy import deepcopy
+from io import BytesIO
+
+import pandas as pd
+from openpyxl import load_workbook
+
+import kardex_adjustments as adjustments
+import kardex_conditions as kc
+import kardex_group_config as gc
+import movements
+import reports
+
+
+def sample(tes, *, desc="PRODUTO", tipo="MP", code="00000001", date="2026-11-10",
+           armazem="S2", doc="T001"):
+    return dict(tes=tes, codigo=code, descricao=desc, tipo=tipo, grupo="", data=date,
+                documento=doc, armazem=armazem, valor_entrada=1, valor_saida=5,
+                qtd_saida=1, qtd_entrada=0, liquido_valor=-4, ae_original="",
+                cc_identificado="", op_identificada="", um="PC", descricao_tes="TESTE",
+                linha_origem=1, id_registro=doc)
+
+
+class SettaWorkbookRulesTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = gc.validated({
+            "versao": 7,
+            "grupos": [{"id": "flow", "nome": "FLUXO DE ESTOQUE", "tes": [
+                "020", "040", "499", "520", "547", "550", "999"]},
+                {"id": "purchase", "nome": "COMPRAS", "tes": ["144"]}],
+            "condicoes": [{key: t[key] for key in ("id", "regra", "nome")}
+                         for t in kc.SETTA_TEMPLATES],
+            "planilha_setta": {
+                "inicio": "2026-11-01", "codigos_consumo": ["00000002"],
+                "subgrupos_tes": {
+                    "020": "AJUSTE DE ESTOQUE", "040": "RETORNO DE PRODUÇÃO",
+                    "520": "AJUSTE DE ESTOQUE", "547": "TRANSFERÊNCIA ASTEC",
+                    "550": "ACERTO, ADEQUAÇÃO DE ESTOQUE", "999": "CONSUMO DE OP"},
+                "tes_incluidas": ["144"],
+            },
+        })
+
+    def test_types_list_and_scoped_production(self):
+        frame = pd.DataFrame([
+            sample("520", tipo="II"),
+            sample("520", tipo="EP", armazem="S2"),
+            sample("520", code="00000002"),
+            sample("520", desc="TC 15 KV", tipo="PI"),
+            sample("520", armazem="EP", tipo="MP"),
+            sample("550", tipo="II"),
+            sample("550", tipo="EP"),
+            sample("550", code="00000002"),
+            sample("550", desc="TC 15 KV", tipo="PI"),
+            sample("550", desc="TP 15 KV", tipo="MP"),
+            sample("020", desc="TC 15 KV", tipo="MP"),
+            sample("020", desc="TCV 15 KV", tipo="PI"),
+            sample("040", desc="tp 15 KV", tipo="PI"),
+            sample("040", tipo="PI"),
+            sample("547"), sample("999"), sample("499", code="00000002"),
+        ])
+        result = kc.classify(frame, self.cfg)
+        self.assertEqual(result["subgrupo_usuario"].tolist(), [
+            "MATERIAL DE CONSUMO", "MATERIAL DE CONSUMO", "MATERIAL DE CONSUMO",
+            "AJUSTE DE ESTOQUE", "AJUSTE DE ESTOQUE", "CONSUMO", "CONSUMO", "CONSUMO",
+            "PRODUÇÃO INTERNA", "ACERTO, ADEQUAÇÃO DE ESTOQUE", "PRODUÇÃO INTERNA",
+            "AJUSTE DE ESTOQUE", "PRODUÇÃO INTERNA", "RETORNO DE PRODUÇÃO",
+            "TRANSFERÊNCIA ASTEC", "CONSUMO DE OP", "ADEQUAÇÃO DE ESTOQUE",
+        ])
+        pd.testing.assert_frame_equal(result[frame.columns], frame)
+        self.assertEqual(result["grupo_usuario"].nunique(), 1)
+        self.assertFalse(result["ajuste_confirmado"].any())
+
+    def test_priority_history_144_and_export_group_filter(self):
+        rows = pd.DataFrame([sample("144", date="2026-10-31", doc="old"), sample("144", doc="new"),
+                             sample("520", tipo="II", code="00000002")], index=[5, 5, 1])
+        result = kc.classify(rows, self.cfg)
+        self.assertEqual(result.index.tolist(), [5, 5, 1])
+        self.assertEqual(result["grupo_usuario"].tolist(), ["SEM GRUPO", "COMPRAS", "FLUXO DE ESTOQUE"])
+        self.assertEqual(result["condicao_id"].iloc[-1], "kardex_setta_520_ii")
+        only_purchase = reports.filtered_kardex(rows, group_names={"COMPRAS"}, group_config=self.cfg)
+        self.assertEqual(only_purchase["documento"].tolist(), ["new"])
+        xlsx = movements.export_excel(rows.reset_index(drop=True), group_config=self.cfg)
+        with BytesIO(xlsx) as content:
+            book = load_workbook(content, read_only=True, data_only=True)
+            try:
+                data = {record[12]: (record[5], record[6]) for record in
+                        book["Movimentações"].iter_rows(min_row=2, values_only=True)}
+                self.assertEqual(data["old"], ("SEM GRUPO", "SEM GRUPO"))
+                self.assertEqual(data["new"], ("COMPRAS", "COMPRAS"))
+                self.assertEqual(data["T001"], ("FLUXO DE ESTOQUE", "MATERIAL DE CONSUMO"))
+            finally:
+                book.close()
+        self.assertEqual(movements.rules()["tes"]["144"]["descricao"], "ESTORNO DE DEVOLUÇÃO")
+
+    def test_gerencial_does_not_overwrite_adjustment_evidence(self):
+        rows = pd.DataFrame([sample("520"), sample("550", tipo="II", doc="T002")])
+        second = rows.iloc[1]
+        key = adjustments.row_key(second["data"], second["codigo"], second["armazem"],
+                                  second["tes"], second["documento"])
+        self.cfg["_ajustes_confirmados"] = {"meses": {"2026-11": [key]}}
+        found = kc.classify(rows, self.cfg)
+        self.assertEqual(found["ajuste_confirmado"].tolist(), [False, True])
+        self.assertEqual(found["subgrupo_usuario"].tolist(), ["AJUSTE DE ESTOQUE", "CONSUMO"])
+
+    def test_saved_profile_survives_catalog_operations(self):
+        known = set(movements.rules()["tes"])
+        updated = gc.delete_condition(self.cfg, "kardex_setta_520_ii", known_tes=known)
+        self.assertEqual(updated["planilha_setta"], self.cfg["planilha_setta"])
+        bad = deepcopy(self.cfg)
+        bad["planilha_setta"]["codigos_consumo"] = ["1234", "000000000"]
+        with self.assertRaises(ValueError):
+            gc.validated(bad)

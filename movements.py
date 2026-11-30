@@ -51,7 +51,7 @@ NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 
 TES_CATALOG_FILE = Path(__file__).parent / "config" / "tes_cadastro_protheus_20261022.b64"
-TES_CATALOG_VERSION = "TES-PROTHEUS-20261022+TES-DESCRICOES-PRIORITARIAS-20261022"
+TES_CATALOG_VERSION = "TES-PROTHEUS-20261022+TES-DESCRICOES-PRIORITARIAS-20261130"
 TES_OVERRIDES_FILE = Path(__file__).parent / "config" / "tes_descricoes_prioritarias.json"
 
 
@@ -74,10 +74,10 @@ def tes_reference() -> dict[str, str]:
 
 @lru_cache(maxsize=1)
 def tes_overrides() -> dict[str, str]:
-    """Nove descrições confirmadas que prevalecem sobre o catálogo-base."""
+    """Descrições confirmadas que prevalecem sobre o catálogo-base."""
     payload = json.loads(TES_OVERRIDES_FILE.read_text(encoding="utf-8"))
     tes = payload["tes"]
-    expected = {"010", "020", "030", "040", "520", "540", "550", "499", "999"}
+    expected = {"010", "020", "030", "040", "144", "520", "540", "550", "499", "999"}
     if set(tes) != expected or any(not isinstance(value, str) or not value.strip() for value in tes.values()):
         raise ValueError("Descrições TES prioritárias inconsistentes.")
     return tes

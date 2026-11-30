@@ -57,8 +57,24 @@ TEMPLATES = [
      "criterio": "TES 040, grupo FLUXO DE ESTOQUE e sem condição anterior"},
 ]
 
-TEMPLATE_BY_ID = {item["id"]: item for item in TEMPLATES}
-TEMPLATE_BY_RULE = {item["regra"]: item for item in TEMPLATES}
+# Regras da planilha de novembro. Não integram a fila padrão legada.
+SETTA_TEMPLATES = [
+    {"id": f"kardex_setta_{rule}", "regra": "setta_" + rule, "nome": name, "criterio": criterion}
+    for rule, name, criterion in [
+        ("520_ii", "520 · Tipo II", "TES 520 + tipo II → MATERIAL DE CONSUMO"),
+        ("520_ep", "520 · Tipo EP", "TES 520 + tipo EP → MATERIAL DE CONSUMO"),
+        ("550_ii", "550 · Tipo II", "TES 550 + tipo II → CONSUMO"),
+        ("550_ep", "550 · Tipo EP", "TES 550 + tipo EP → CONSUMO"),
+        ("lista_consumo", "520/550 · Produtos de consumo",
+         "Código marcado SIM na lista: TES 520 → MATERIAL DE CONSUMO; TES 550 → CONSUMO"),
+        ("020_tc_tp", "020 · Transformador TC/TP", "TES 020 + produto TC/TP → PRODUÇÃO INTERNA"),
+        ("040_tc_tp", "040 · Transformador TC/TP", "TES 040 + produto TC/TP → PRODUÇÃO INTERNA"),
+        ("550_tc_tp", "550 · Transformador TC/TP de produção",
+         "TES 550 + produto TC/TP do tipo PI → PRODUÇÃO INTERNA"),
+    ]
+]
+TEMPLATE_BY_ID = {item["id"]: item for item in TEMPLATES + SETTA_TEMPLATES}
+TEMPLATE_BY_RULE = {item["regra"]: item for item in TEMPLATES + SETTA_TEMPLATES}
 
 
 @lru_cache(maxsize=1)
@@ -93,11 +109,72 @@ def _tc_tp_designation(frame: pd.DataFrame) -> pd.Series:
 
 
 def classify(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """Visão gerencial única para tela e Excel sem alterar movimentos históricos."""
+    from kardex_group_config import planilha_mask
+    from kardex_adjustments import apply_confirmed
+
+    active = planilha_mask(frame, config)
+    if not active.any():
+        return _classify_legacy(frame, config)
+    out = frame.copy()
+    idx = out.index
+    # Posições únicas para manter a ordem inclusive com índices repetidos.
+    out.index = pd.RangeIndex(len(out))
+    selected = active.to_numpy(dtype=bool)
+    revised = _classify_setta(out.loc[selected], config)
+    revised = apply_confirmed(revised, config.get("_ajustes_confirmados"), reclassify=False)
+    if not active.all():
+        legacy = _classify_legacy(out.loc[~selected], config)
+        revised = pd.concat([legacy, revised]).sort_index()
+    revised.index = idx
+    return revised
+
+
+def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
+    from kardex_group_config import group_series
+
+    out = frame.copy()
+    profile = config["planilha_setta"]
+    tes = out["tes"].astype(str).str.zfill(3)
+    kind = out["tipo"].fillna("").astype(str).str.strip().str.upper()
+    description = out["descricao"].fillna("").astype(str).map(_normalize_text)
+    tc_tp = description.str.match(r"^(?:TC|TP)(?: |$)")
+    out["grupo_usuario"] = group_series(out, config)
+    default = out["grupo_usuario"].where(out["grupo_usuario"].ne("FLUXO DE ESTOQUE"), FALLBACK_STOCK)
+    out["subgrupo_usuario"] = tes.map(profile["subgrupos_tes"]).fillna(default)
+    out["condicao_id"] = ""
+    out["condicao_ordem"] = pd.Series(pd.NA, index=out.index, dtype="Int64")
+    out["tipo_analise"] = kind
+    short_consumption = "CONSUMO"
+    by_tes = tes.map({"520": CONSUMABLE, "550": short_consumption})
+    listed = out["codigo"].fillna("").astype(str).str.strip().str.zfill(8).isin(profile["codigos_consumo"])
+    matches = {
+        "setta_520_ii": (tes.eq("520") & kind.eq("II"), CONSUMABLE),
+        "setta_520_ep": (tes.eq("520") & kind.eq("EP"), CONSUMABLE),
+        "setta_550_ii": (tes.eq("550") & kind.eq("II"), short_consumption),
+        "setta_550_ep": (tes.eq("550") & kind.eq("EP"), short_consumption),
+        "setta_lista_consumo": (by_tes.notna() & listed, by_tes),
+        "setta_020_tc_tp": (tes.eq("020") & tc_tp, PRODUCTION),
+        "setta_040_tc_tp": (tes.eq("040") & tc_tp, PRODUCTION),
+        "setta_550_tc_tp": (tes.eq("550") & tc_tp & kind.eq("PI"), PRODUCTION),
+    }
+    pending = pd.Series(True, index=out.index)
+    active_rules = [item for item in config.get("condicoes", []) if item.get("regra") in matches]
+    for priority, item in enumerate(active_rules, 1):
+        mask, target = matches[item["regra"]]
+        mask = mask & pending
+        out.loc[mask, "subgrupo_usuario"] = target.loc[mask] if isinstance(target, pd.Series) else target
+        out.loc[mask, "condicao_id"] = item["id"]
+        out.loc[mask, "condicao_ordem"] = priority
+        pending &= ~mask
+    return out
+
+
+def _classify_legacy(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
     """Aplica a fila aos lançamentos, assegurando exclusão entre subgrupos."""
     import kardex_group_config as groups
 
     out = frame.copy()
-    owners = groups.group_owner(config)
     if out.empty:
         out["grupo_usuario"] = pd.Series(dtype="object")
         out["subgrupo_usuario"] = pd.Series(dtype="object")
@@ -105,7 +182,7 @@ def classify(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
         out["condicao_ordem"] = pd.Series(dtype="Int64")
         out["tipo_analise"] = pd.Series(dtype="object")
         return out
-    group = out["tes"].map(owners).fillna(groups.UNASSIGNED)
+    group = groups.group_series(out, config)
     out["grupo_usuario"] = group
     out["subgrupo_usuario"] = group.where(group.ne("FLUXO DE ESTOQUE"), FALLBACK_STOCK)
     out["condicao_id"] = ""
@@ -165,7 +242,7 @@ def classify(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
     pending = pd.Series(True, index=out.index)
     for priority, item in enumerate(config.get("condicoes", []), 1):
         rule = TEMPLATE_BY_RULE.get(item.get("regra", ""))
-        if rule is None:
+        if rule is None or rule["regra"] not in matches:
             continue  # Condições sem critério programado não classificam.
         mask = matches[rule["regra"]] & pending
         if not mask.any():
