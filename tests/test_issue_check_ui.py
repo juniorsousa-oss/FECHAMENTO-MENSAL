@@ -231,6 +231,19 @@ class IssueCheckUITests(unittest.TestCase):
             "background-color:#fef2f2;color:#991b1b",
         )
 
+    def test_small_grid_fits_its_records_and_preserves_zero_values(self):
+        from unittest.mock import patch
+        import issue_check_ui as ui
+
+        grid = pd.DataFrame([{"codigo": "00000001", "baixada": 0, "conferida": 1}])
+        with patch.object(ui.st, "dataframe") as display:
+            ui._table(grid, ["codigo", "baixada", "conferida"])
+            self.assertEqual(display.call_args.kwargs["height"], "auto")
+            self.assertEqual(display.call_args.args[0].data["Qtd baixada"].tolist(), [0])
+        self.assertEqual(ui._grid_height(5), "auto")
+        self.assertLess(ui._grid_height(11), ui._grid_height(50))
+        self.assertEqual(ui._grid_height(50), 620)
+
     def test_lot_results_render_amber_attention_and_red_only_for_other_errors(self):
         import pandas as pd
         from unittest.mock import patch
