@@ -23,6 +23,7 @@ EPI = "CONSUMO DE EPI"
 TRANSFER = "TRANSFERÊNCIA DE ARMAZÉM"
 FALLBACK_STOCK = "ADEQUAÇÃO DE ESTOQUE"
 STOCK_ADJUSTMENT = "AJUSTE DE ESTOQUE"
+ELECTROLYTIC_COPPER_CONSUMPTION = "CONSUMO DE OP"
 PRODUCTION_RETURN = "RETORNO DE PRODUÇÃO"
 
 # Identificadores estáveis. A lista persistida define a ordem e pode ser
@@ -61,6 +62,8 @@ TEMPLATES = [
 SETTA_TEMPLATES = [
     {"id": f"kardex_setta_{rule}", "regra": "setta_" + rule, "nome": name, "criterio": criterion}
     for rule, name, criterion in [
+        ("520_barra_cobre", "520 · Barra de cobre eletrolítico",
+         "Saída TES 520 de BARRA DE COBRE ELETROLÍTICO → CONSUMO DE OP, independentemente do centro de custo"),
         ("520_ii", "520 · Tipo II", "TES 520 + tipo II → MATERIAL DE CONSUMO"),
         ("520_ep", "520 · Tipo EP", "TES 520 + tipo EP → MATERIAL DE CONSUMO"),
         ("550_ii", "550 · Tipo II", "TES 550 + tipo II → CONSUMO"),
@@ -139,6 +142,12 @@ def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
     kind = out["tipo"].fillna("").astype(str).str.strip().str.upper()
     description = out["descricao"].fillna("").astype(str).map(_normalize_text)
     tc_tp = description.str.match(r"^(?:TC|TP)(?: |$)")
+    zero = pd.Series(0, index=out.index)
+    outgoing = (
+        pd.to_numeric(out.get("qtd_saida", zero), errors="coerce").fillna(0).gt(0)
+        | pd.to_numeric(out.get("valor_saida", zero), errors="coerce").fillna(0).gt(0)
+    )
+    copper_bar = description.str.match(r"^BARRA DE COBRE ELETROLITICO(?: |$)")
     out["grupo_usuario"] = group_series(out, config)
     default = out["grupo_usuario"].where(out["grupo_usuario"].ne("FLUXO DE ESTOQUE"), FALLBACK_STOCK)
     out["subgrupo_usuario"] = tes.map(profile["subgrupos_tes"]).fillna(default)
@@ -149,6 +158,7 @@ def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
     by_tes = tes.map({"520": CONSUMABLE, "550": short_consumption})
     listed = out["codigo"].fillna("").astype(str).str.strip().str.zfill(8).isin(profile["codigos_consumo"])
     matches = {
+        "setta_520_barra_cobre": (tes.eq("520") & outgoing & copper_bar, ELECTROLYTIC_COPPER_CONSUMPTION),
         "setta_520_ii": (tes.eq("520") & kind.eq("II"), CONSUMABLE),
         "setta_520_ep": (tes.eq("520") & kind.eq("EP"), CONSUMABLE),
         "setta_550_ii": (tes.eq("550") & kind.eq("II"), short_consumption),

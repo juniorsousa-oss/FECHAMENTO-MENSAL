@@ -71,6 +71,35 @@ class SettaWorkbookRulesTest(unittest.TestCase):
         self.assertEqual(result["grupo_usuario"].nunique(), 1)
         self.assertFalse(result["ajuste_confirmado"].any())
 
+    def test_electrolytic_copper_requires_520_outgoing_and_uses_no_cost_center(self):
+        desc = "BARRA DE COBRE ELETROLÍTICO NU - 30 MM"
+        incoming = {**sample("520", desc=desc, doc="IN"), "qtd_saida": 0, "valor_saida": 0}
+        rows = pd.DataFrame([
+            {**sample("520", desc=desc, doc="CC1"), "cc_identificado": "600307"},
+            {**sample("520", desc=desc, doc="CC2"), "cc_identificado": "600109"},
+            sample("520", desc="  Barra de cobre  eletrolitico nu", doc="CC3"),
+            sample("550", desc=desc, doc="550"),
+            sample("520", desc="CHAPA DE COBRE ELETROLÍTICO", doc="CHAPA"),
+            sample("520", desc=desc, date="2026-10-31", doc="OUT"),
+            incoming,
+        ])
+        result = kc.classify(rows, self.cfg).set_index("documento")
+        self.assertEqual(result.loc[["CC1", "CC2", "CC3"], "subgrupo_usuario"].tolist(),
+                         ["CONSUMO DE OP"] * 3)
+        self.assertEqual(result.loc[["CC1", "CC2", "CC3"], "grupo_usuario"].tolist(),
+                         ["FLUXO DE ESTOQUE"] * 3)
+        self.assertFalse(result.loc[["550", "CHAPA", "OUT", "IN"], "condicao_id"].eq(
+            "kardex_setta_520_barra_cobre").any())
+        liquid = movements.export_excel(rows, group_config=self.cfg)
+        with BytesIO(liquid) as content:
+            book = load_workbook(content, read_only=True, data_only=True)
+            try:
+                exported = {r[12]: r[6] for r in book["Movimentações"].iter_rows(min_row=5, values_only=True)}
+                self.assertEqual(exported["CC2"], "CONSUMO DE OP")
+                self.assertNotEqual(exported["IN"], "CONSUMO DE OP")
+            finally:
+                book.close()
+
     def test_priority_history_144_and_export_group_filter(self):
         rows = pd.DataFrame([sample("144", date="2026-10-31", doc="old"), sample("144", doc="new"),
                              sample("520", tipo="II", code="00000002")], index=[5, 5, 1])
