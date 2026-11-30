@@ -19,9 +19,10 @@ import operational_status as status
 
 ZERO = Decimal("0")
 EPS = Decimal("0.000001")
-VERSION = "2026-11-30.2-LOTES-OPS-DUPLICIDADE"
+VERSION = "2026-11-30.3-LOTES-OPS-OBSERVACAO"
 
 LOT_SWAP_OK = "TROCA DE LOTE · TOTAL ATENDIDO"
+LOT_SWAP_CONFIRMED = "TROCA DE LOTE · CONFERIDO BAIXADO"
 CONFERENCE_NOTE = "BAIXA ACIMA DA CONFERÊNCIA · TOTAL ATENDIDO"
 OPS_ONLY = "BAIXA EM LOTE NÃO PREVISTO"
 OPS_WITHOUT_LOT = "BAIXA SEM LOTE NO OPS"
@@ -121,7 +122,7 @@ ATTENTION_RESULTS = frozenset({
     "BAIXA A MAIOR NESTE LOTE",
     "BAIXA A MENOR NESTE LOTE",
     "DIVERGÊNCIA DE LOTE",
-    LOT_SWAP_OK, CONFERENCE_NOTE, CONFIRMED_DUPLICATE,
+    LOT_SWAP_OK, LOT_SWAP_CONFIRMED, CONFERENCE_NOTE, CONFIRMED_DUPLICATE,
 })
 LOT_RESULT_CATEGORIES = frozenset({
     "BAIXA A MAIOR NESTE LOTE",
@@ -396,6 +397,15 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
             raw_excess[k] > EPS for k in keys
         )
         quantity_met = known and abs(required_total - issued_total) <= EPS
+        # Se a baixa de lotes informados cobre tudo o que foi conferido,
+        # uma falta adicional de demanda é independente da troca de lote.
+        confirmed_issued = (
+            known and confirmed_total > EPS and abs(confirmed_total - issued_total) <= EPS
+            and remaining_demand > EPS and not ambiguity
+            and all(key[2] for key in keys if by_key[key]["conferida"] > EPS)
+            and all(lot for lot, qty in issued_for_product.items() if abs(qty) > EPS)
+            and all(qty >= -EPS for qty in issued_for_product.values())
+        )
         total_excess = known and issued_total - required_total > EPS
         evidence = review_evidence.get(product)
         reviewed_duplicate = bool(
@@ -464,6 +474,12 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
                                   f"{required_total} necessário na OP/produto. "
                                   "Quantidades originais mantidas; não gera nova baixa.")
                         divergent = False
+                elif has_cross_lot and confirmed_issued:
+                    outcome = LOT_SWAP_CONFIRMED
+                    detail = (f"{outcome}: {issued_total} baixado para {confirmed_total} conferido. "
+                              f"Demanda ainda não atendida na OP/produto: {remaining_demand}. {detail}")
+                    divergent = False
+                    lot_difference = True
                 elif has_cross_lot and quantity_met:
                     if lot and qty_issued > info["conferida"] + EPS and abs(
                         qty_issued - info["necessaria"]

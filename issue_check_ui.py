@@ -939,6 +939,12 @@ def _details(model, item):
         st.error(message)
     elif item.get("resultado_lote") == lot_conference.CONFIRMED_DUPLICATE:
         st.info("Baixa duplicada confirmada na revisão. Não é pendência de baixa.")
+    elif item.get("resultado_lote") == lot_conference.LOT_SWAP_CONFIRMED:
+        st.info(
+            "OBSERVAÇÃO DE LOTE: toda a quantidade conferida foi baixada em lote diferente. "
+            f"Faltam **{quantity(item['pendente_demanda_produto'])}** para atender à demanda, "
+            "sem pendência de baixa do que já foi conferido."
+        )
     elif item.get("divergencia_lote_informativa"):
         st.info(
             "OBSERVAÇÃO DE LOTE: a quantidade total baixada atende à "
@@ -1178,7 +1184,7 @@ def _sources(model):
     st.markdown("**Critérios da conferência**")
     st.write("• O Relatório Geral continua sendo a fonte de separação, conferência, produto e lote. Quantidade atendida em linhas conferidas compõe a comparação.")
     st.write("• As baixas vêm exclusivamente do relatório OPS, com OP B, produto D, quantidade F, data K e lote N. São reconhecidas RE0 (TES 520/550), RE6 (550) e RE1 (999); DE0 (020) reduz a baixa líquida. PR0/010 continua fora. RE5/999 exige validação específica.")
-    st.write("• A chave da comparação é OP + produto + lote exato. Datas diferentes da mesma chave são somadas até a data-base do MES. A troca é exibida nos lotes envolvidos; se a baixa líquida total atender à necessidade, fica só como observação.")
+    st.write("• A chave da comparação é OP + produto + lote exato. Datas diferentes da mesma chave são somadas até a data-base do MES. A troca é exibida nos lotes envolvidos. Se a baixa líquida atender à necessidade ou a tudo o que foi conferido, a troca é uma observação; a demanda ainda em aberto é informada separadamente.")
     st.write("• Lotes sem informação não são atribuídos automaticamente. A conferência mostra a movimentação, sinaliza a inconsistência e preserva as quantidades originais.")
     st.write("• O estoque por endereço e lote continua vindo da fonte ENDEREÇO. A fonte OPS não identifica armazém e não é filtrada artificialmente por armazém.")
     st.write("• O KARDEX continua independente e permanece utilizado na análise gerencial de movimentações e TES.")
