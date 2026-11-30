@@ -228,7 +228,7 @@ class ReportsTests(unittest.TestCase):
             self.assertIsNone(ws["U2"].value)
             self.assertEqual(ws["M2"].number_format, "General")
             self.assertEqual(ws["T3"].number_format, "General")
-            self.assertEqual(ws.freeze_panes, "A2")
+            self.assertEqual(ws.freeze_panes, "B2")
             self.assertEqual(ws.auto_filter.ref, "A1:Y3")
         finally:
             excel.close()

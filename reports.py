@@ -13,24 +13,26 @@ import math
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 
 HEADER = "17243B"
 LINE = "F2F6FB"
 WARNING = "FDE8E8"
+ATTENTION = "FFF3D6"
+SETTA_ACCENT = "FFBB00"
 MONEY_FORMAT = '#,##0.00;[Red](#,##0.00)'
 # "General" respeita a configuração regional do Excel e evita o
 # separador decimal isolado que o formato #,##0.###### gerava no pt-BR.
 QUANTITY_FORMAT = "General"
 QUANTITY_INTEGER_FORMAT = "General"
-EXPORT_SCHEMA_VERSION = "2026-11-27.1-RASTREABILIDADE-R15"
+EXPORT_SCHEMA_VERSION = "2026-11-30.1-BAIXAS-R16"
 PERCENT_FORMAT = '0.00%;[Red](0.00%)'
 
 # Formato homologado: cabeçalho da OP repetido e, à direita, a mesma
 # tabela de materiais que aparece ao expandir a OP na Conferência de Baixas.
-# Cada linha representa um produto da OP, com lotes já consolidados pelo MES.
+# Cada linha representa um produto e lote da OP, inclusive movimentos só do OPS.
 # A base Geral, suas linhas e a conciliação por lote NÃO são alteradas aqui.
 OP_FIELDS = [
     ("OP", "op"),
@@ -225,23 +227,30 @@ class _Excel:
         self.workbook = Workbook(write_only=True)
         self.sheets = {}
 
-    def sheet(self, name, headers, *, money=(), quantity=(), percent=(), alert_column=None):
+    def sheet(self, name, headers, *, money=(), quantity=(), percent=(),
+              alert_column=None, setta_detail=False):
         ws = self.workbook.create_sheet(name[:31])
         ws.sheet_view.showGridLines = False
-        ws.freeze_panes = "A2"
+        ws.freeze_panes = "B2" if setta_detail else "A2"
+        if setta_detail:
+            ws.sheet_properties.tabColor = SETTA_ACCENT
+            ws.sheet_format.defaultRowHeight = 22
         for i, header in enumerate(headers, 1):
             width = min(60, max(16, len(header) + 4))
             if header in ("Descrição", "Outros endereços", "Resultado"):
                 width = 46
+            if setta_detail:
+                width = {"OP": 17, "Produto": 15, "Lotes": 16, "Cliente": 38,
+                         "Descrição": 52, "Resultado": 53}.get(header, width + 2)
             ws.column_dimensions[get_column_letter(i)].width = width
         self.sheets[name] = (ws, list(headers), set(money), set(quantity),
-                             set(percent), alert_column, 1)
+                             set(percent), alert_column, setta_detail, 1)
         self.add(name, headers, header=True)
         return ws
 
     def add(self, name, values, *, header=False, alert=False,
             attention=False):
-        ws, headers, money, quantities, percents, alert_column, count = self.sheets[name]
+        ws, headers, money, quantities, percents, alert_column, setta_detail, count = self.sheets[name]
         row = []
         for i, value in enumerate(values):
             value = _cell(value)
@@ -251,17 +260,24 @@ class _Excel:
             if header:
                 c.fill = PatternFill("solid", fgColor=HEADER)
                 c.font = Font(name="Aptos", size=10, bold=True, color="FFFFFF")
-                c.alignment = Alignment(vertical="center", wrap_text=True)
+                c.alignment = Alignment(vertical="center", wrap_text=True,
+                                        indent=1 if setta_detail else 0)
+                if setta_detail:
+                    c.border = Border(bottom=Side(style="medium", color=SETTA_ACCENT))
             else:
                 c.font = Font(name="Aptos", size=10, color="17243B")
-                if attention and (alert_column is None or alert_column == i):
-                    c.fill = PatternFill("solid", fgColor="FFF3D6")
-                    if alert_column == i:
-                        c.font = Font(name="Aptos", size=10, color="92400E", bold=True)
-                elif alert and (alert_column is None or alert_column == i):
+                if setta_detail:
+                    numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+                    c.alignment = Alignment(horizontal="right" if numeric else "left",
+                                            vertical="center", indent=1)
+                if alert and (alert_column is None or alert_column == i):
                     c.fill = PatternFill("solid", fgColor=WARNING)
                     if alert_column == i:
                         c.font = Font(name="Aptos", size=10, color="991B1B", bold=True)
+                elif attention and (alert_column is None or alert_column == i):
+                    c.fill = PatternFill("solid", fgColor=ATTENTION)
+                    if alert_column == i:
+                        c.font = Font(name="Aptos", size=10, color="92400E", bold=True)
                 elif count % 2 == 0 and i != alert_column:
                     # Na Conferência, Resultado sem alerta fica sem
                     # demarcação (inclusive nas linhas alternadas).
@@ -277,7 +293,7 @@ class _Excel:
                         c.number_format = PERCENT_FORMAT
             row.append(c)
         ws.append(row)
-        self.sheets[name] = (ws, headers, money, quantities, percents, alert_column, count + 1)
+        self.sheets[name] = (ws, headers, money, quantities, percents, alert_column, setta_detail, count + 1)
         if header:
             ws.row_dimensions[1].height = 32
 
@@ -578,7 +594,7 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
         "Conferência de Baixas", OP_COLUMNS,
         quantity={OP_COLUMNS.index(name) for name in ISSUE_QUANTITY_NAMES | ISSUE_COUNT_NAMES},
         money={OP_COLUMNS.index(name) for name in ISSUE_MONEY_NAMES},
-        alert_column=OP_COLUMNS.index("Resultado"),
+        alert_column=OP_COLUMNS.index("Resultado"), setta_detail=True,
     )
     import lot_conference
     for values, has_alert in records:
@@ -587,7 +603,18 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
             alert=has_alert,
             attention=lot_conference.is_attention_result(values[-1]),
         )
-    write_trace_sheet(wb.workbook, trace or [])
+    if trace:
+        labels = list(trace)
+        ops_meta = next(iter(model.get("history_meta") or []), {})
+        if ops_meta.get("periodo_inicio") and ops_meta.get("periodo_fim"):
+            labels.append(("Cobertura de movimentos · OPS aplicado",
+                           f"{ops_meta['periodo_inicio']} a {ops_meta['periodo_fim']}"))
+        labels.extend([
+            ("Vermelho · Resultado", "Alerta ativo na conferência"),
+            ("Âmbar · Resultado", "Observação de lote com total atendido ou etapa em acompanhamento"),
+            ("Contagem dos produtos", "Cada lote do produto na OP é uma linha distinta"),
+        ])
+        write_trace_sheet(wb.workbook, labels)
     return wb.save()
 
 

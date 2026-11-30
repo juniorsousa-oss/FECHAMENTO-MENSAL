@@ -171,7 +171,7 @@ class IssueCheckUITests(unittest.TestCase):
             }), "",
         )
 
-    def test_five_attention_categories_have_amber_even_when_alert_is_active(self):
+    def test_active_alert_is_red_even_when_its_category_is_usually_amber(self):
         import issue_check_ui as ui
         for outcome in [
             "PRODUTO AGUARDANDO SEPARAÇÃO",
@@ -187,7 +187,8 @@ class IssueCheckUITests(unittest.TestCase):
                             "resultado_lote": outcome,
                             "divergente": alert,
                         }),
-                        "background-color:#fff3d6;color:#92400e",
+                        ("background-color:#fef2f2;color:#991b1b" if alert
+                         else "background-color:#fff3d6;color:#92400e"),
                     )
         self.assertEqual(
             ui._result_style({

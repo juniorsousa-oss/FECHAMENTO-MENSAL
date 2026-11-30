@@ -227,12 +227,11 @@ class LotReportTests(unittest.TestCase):
                          "SEM DEMANDA OU MOVIMENTAÇÃO NO LOTE")
         self.assertFalse(empty["divergente"])
         self.assertEqual(empty["pendente"], 0)
-        # A divergência real permanece rastreável na linha COM demanda.
         active = result["lot_items"].set_index("lote").loc["060919"]
-        self.assertEqual(active["resultado_lote"],
-                         "BAIXA A MENOR NESTE LOTE")
+        self.assertEqual(active["resultado_lote"], lot_conference.LOT_SWAP_OK)
+        self.assertFalse(active["divergente"])
 
-    def test_swapped_lots_3_2_vs_2_3_have_zero_real_pending_but_both_alert(self):
+    def test_swapped_lots_3_2_vs_2_3_are_informative_with_zero_pending(self):
         result = model(
             [mes(LOT_A, 3), mes(LOT_B, 2)],
             [move(LOT_A, 2), move(LOT_B, 3)],
@@ -254,8 +253,8 @@ class LotReportTests(unittest.TestCase):
         self.assertFalse(lot_items["divergente"].any())
         self.assertTrue(lot_items["divergencia_lote_informativa"].all())
         self.assertTrue((lot_items["pendente_demanda_produto"] == Decimal("0")).all())
-        self.assertEqual(lots.loc[LOT_A, "resultado_lote"], "BAIXA A MENOR NESTE LOTE")
-        self.assertEqual(lots.loc[LOT_B, "resultado_lote"], "BAIXA A MAIOR NESTE LOTE")
+        self.assertEqual(lots.loc[LOT_A, "resultado_lote"], lot_conference.LOT_SWAP_OK)
+        self.assertEqual(lots.loc[LOT_B, "resultado_lote"], lot_conference.LOT_SWAP_OK)
         self.assertIn("COMPENSADA EM OUTRO LOTE",
                       lots.loc[LOT_A, "detalhe_resultado_lote"])
         self.assertIn("BAIXA A MAIOR NESTE LOTE (1)",
@@ -269,7 +268,7 @@ class LotReportTests(unittest.TestCase):
         self.assertEqual(sum(r[17] for r in rows), 5)
         self.assertEqual(sum(r[18] for r in rows), 5)
         self.assertEqual(sum(r[19] for r in rows), 0)
-        self.assertTrue(all("BAIXA A" in r[24] for r in rows))
+        self.assertTrue(all(r[24] == lot_conference.LOT_SWAP_OK for r in rows))
         book = load_workbook(
             BytesIO(reports.export_issues(result)),
             read_only=False, data_only=True,
@@ -306,12 +305,11 @@ class LotReportTests(unittest.TestCase):
             {r[-1] for r in reports.issue_rows(result)},
             {"BAIXA A MENOR NESTE LOTE", "BAIXA A MAIOR NESTE LOTE"},
         )
-        # Mesmo quando há alerta ativo, as duas categorias têm tom
-        # âmbar: a condição de gravidade é registrada separadamente.
+        # O alerta ativo é vermelho mesmo quando a causa é troca de lote.
         wb = load_workbook(BytesIO(reports.export_issues(result)), data_only=True)
         try:
-            self.assertTrue(wb.active["Y2"].fill.fgColor.rgb.endswith("FFF3D6"))
-            self.assertTrue(wb.active["Y3"].fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertTrue(wb.active["Y2"].fill.fgColor.rgb.endswith("FDE8E8"))
+            self.assertTrue(wb.active["Y3"].fill.fgColor.rgb.endswith("FDE8E8"))
             self.assertEqual(wb.active["F2"].value, 2)
         finally:
             wb.close()
@@ -454,9 +452,74 @@ class LotReportTests(unittest.TestCase):
         self.assertFalse(row["divergente"])
         self.assertTrue(row["divergencia_lote_informativa"])
         self.assertEqual(row["pendente_demanda_produto"], Decimal("0"))
-        self.assertEqual(row["resultado_lote"], "BAIXA A MENOR NESTE LOTE")
+        self.assertEqual(row["resultado_lote"], lot_conference.LOT_SWAP_OK)
         self.assertIn(LOT_C, row["detalhe_resultado_lote"])
+        evidence = result["lot_items"].set_index("lote").loc[LOT_C]
+        self.assertTrue(evidence["lote_somente_ops"])
+        self.assertEqual((evidence["necessaria"], evidence["conferida"],
+                          evidence["baixada"], evidence["pendente"]), (0, 0, 3, 0))
+        self.assertEqual(evidence["resultado_lote"], lot_conference.LOT_SWAP_OK)
+        self.assertFalse(evidence["divergente"])
+        self.assertEqual(sum(r[18] for r in reports.issue_rows(result)), 3)
         self.assertIn("COMPENSADA", row["detalhe_resultado_lote"])
+
+    def test_real_00010285_shows_the_posted_lot_and_retains_unmet_demand(self):
+        expected = mes("064083", 750)
+        separate = mes("", 150, confirmed=False)
+        separate["Qtd. atendida"] = 0
+        result = model([expected, separate], [move("062069", 750)])
+        lots = result["lot_items"].set_index("lote")
+        self.assertEqual(lots.loc["064083", "pendente"], 0)
+        self.assertEqual(lots.loc["064083", "pendente_demanda_produto"], 150)
+        self.assertTrue(lots.loc["064083", "divergente"])
+        self.assertEqual(lots.loc["062069", "baixada"], 750)
+        self.assertEqual(lots.loc["062069", "resultado_lote"], lot_conference.OPS_ONLY)
+        self.assertEqual(lots.loc["", "resultado_lote"], stages.AGUARDANDO_SEPARACAO)
+
+    def test_real_00702282_shows_all_57_and_does_not_flag_exact_lot(self):
+        result = model(
+            [mes("061312", 4), mes("061306", 8)],
+            [move("061312", 4), move("061306", 15),
+             move("000000000", 31), move("065023", 7)]
+        )
+        rows = result["lot_items"].set_index("lote")
+        self.assertEqual(rows["baixada"].sum(), 57)
+        self.assertEqual(rows.loc["061312", "resultado_lote"], stages.PRODUTO_CONSUMIDO)
+        self.assertFalse(rows.loc["061312", "divergente"])
+        self.assertEqual(set(rows.loc[["061306", "000000000", "065023"], "resultado_lote"]),
+                         {lot_conference.TOTAL_EXCESS})
+        self.assertTrue(rows.loc[["061306", "000000000", "065023"], "divergente"].all())
+        excel = load_workbook(BytesIO(reports.export_issues(result, trace=[("Relatório", "Baixas")])))
+        try:
+            ws = excel.active
+            self.assertEqual(ws.freeze_panes, "B2")
+            self.assertEqual(ws.auto_filter.ref, "A1:Y5")
+            self.assertEqual(ws["A1"].font.name, "Aptos")
+            self.assertTrue(ws["A1"].fill.fgColor.rgb.endswith(reports.HEADER))
+            self.assertTrue(ws["A1"].border.bottom.color.rgb.endswith(reports.SETTA_ACCENT))
+            self.assertEqual(ws["A2"].alignment.indent, 1)
+            self.assertTrue(ws["Y3"].fill.fgColor.rgb.endswith(reports.WARNING))
+            self.assertIsNone(ws["Y2"].fill.patternType)
+            self.assertIn(reports.TRACE_SHEET, excel.sheetnames)
+        finally:
+            excel.close()
+
+    def test_quantity_matches_on_same_lot_without_full_conference(self):
+        request = mes(LOT_A, 5)
+        request["Qtd. atendida"] = 3
+        result = model([request], [move(LOT_A, 5)], master={"condicao": "FINALIZADO"})
+        row = result["lot_items"].iloc[0]
+        self.assertEqual(row["resultado_lote"], lot_conference.CONFERENCE_NOTE)
+        self.assertFalse(row["divergente"])
+
+    def test_ops_only_net_return_remains_visible_without_fake_conference(self):
+        result = model([mes(LOT_A, 5)], [move(LOT_A, 5), move(LOT_C, -2)])
+        rows = result["lot_items"].set_index("lote")
+        self.assertEqual(rows.loc[LOT_C, "baixada"], -2)
+        self.assertEqual(rows.loc[LOT_C, "conferida"], 0)
+        self.assertEqual(rows.loc[LOT_C, "resultado_lote"], lot_conference.NET_RETURN)
+        self.assertTrue(rows.loc[LOT_C, "divergente"])
+        self.assertEqual(rows.loc[LOT_A, "pendente_total_produto"], 2)
 
     def test_fixed_result_labels_group_different_error_quantities_in_excel(self):
         """A categoria é estável, mesmo com quantidades de excesso distintas."""
@@ -484,9 +547,7 @@ class LotReportTests(unittest.TestCase):
         table_labels = set(result["lot_items"]["resultado_lote"])
         excel_labels = {r[-1] for r in reports.issue_rows(result)}
         self.assertEqual(table_labels, excel_labels)
-        self.assertEqual(table_labels, {
-            "BAIXA A MENOR NESTE LOTE", "BAIXA A MAIOR NESTE LOTE"
-        })
+        self.assertEqual(table_labels, {lot_conference.LOT_SWAP_OK})
         wb = load_workbook(BytesIO(reports.export_issues(result)), data_only=True)
         try:
             worksheet = wb.active

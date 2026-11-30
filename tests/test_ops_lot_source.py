@@ -441,7 +441,7 @@ class OpsSourceTests(unittest.TestCase):
         self.assertEqual(sum(r[17] for r in rows), Decimal("5"))
         self.assertEqual(sum(r[18] for r in rows), Decimal("5"))
         self.assertEqual(sum(r[19] for r in rows), Decimal("0"))
-        self.assertTrue(all("BAIXA A" in r[-1] for r in rows))
+        self.assertTrue(all(r[-1] == "TROCA DE LOTE · TOTAL ATENDIDO" for r in rows))
 
     def test_same_total_wrong_lot_is_divergence_not_unpaid_quantity(self):
         model = issue_check.reconcile_ops(

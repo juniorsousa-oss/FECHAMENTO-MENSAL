@@ -762,13 +762,13 @@ def _material_at_position(group: pd.DataFrame, selection):
 
 
 def _result_style(row: dict) -> str:
-    """Âmbar para atenção; vermelho reservado às demais ocorrências críticas."""
+    """Usa a mesma precedência do Excel: alerta antes de observação."""
     result = row.get("resultado_lote") or row.get("status") or row.get("Resultado")
+    if row.get("divergente") is True or row.get("divergente") == True:
+        return "background-color:#fef2f2;color:#991b1b"
     if lot_conference.is_attention_result(result):
         return "background-color:#fff3d6;color:#92400e"
-    return ("background-color:#fef2f2;color:#991b1b"
-            if row.get("divergente") is True or row.get("divergente") == True
-            else "")
+    return ""
 
 
 def _table(frame: pd.DataFrame, columns=None, *, key=None, selectable=False):
@@ -922,37 +922,29 @@ def _filter_op_status_invoice(view: pd.DataFrame, ops: pd.DataFrame,
 def _details(model, item):
     if item.get("alertas"):
         message = "\n\n".join(item["alertas"])
-        if lot_conference.is_attention_result(
-            item.get("resultado_lote") or item.get("status")
-        ):
-            st.warning(message)
-        elif item.get("historico_incompleto"):
-            st.warning(message + ". A conclusão depende da atualização do KARDEX.")
-        else:
-            st.error(message)
+        st.error(message)
     elif item.get("divergencia_lote_informativa"):
-        st.warning(
-            "DIVERGÊNCIA INFORMATIVA ENTRE LOTES: a quantidade total "
-            "baixada atende à necessidade da OP e do produto. "
-            "Não foi contabilizada como alerta de baixa."
+        st.info(
+            "OBSERVAÇÃO DE LOTE: a quantidade total baixada atende à "
+            "necessidade da OP e do produto. Não é um alerta de baixa."
         )
     st.markdown("**" + str(item["descricao"]) + "**")
     st.write(f"Conferida: **{quantity(item['conferida'])}** · Baixada líquida: **{quantity(item['baixada'])}** · Pendente: **{quantity(item['pendente'])}**")
     detailed = item.get("detalhe_resultado_lote")
     if detailed and detailed != item.get("resultado_lote"):
         st.caption("DETALHAMENTO DO LOTE: " + str(detailed))
-    if item.get("lote_nao_informado_geral"):
+    if item.get("lote_nao_informado_geral") and not item.get("lote"):
         st.warning("O Relatório Geral não informa lote para parte do material; não é possível comprovar essa baixa por lote.")
-    if item.get("divergencia_lotes"):
+    if item.get("divergencia_lotes") and "lote" not in item:
         st.warning(
             "DIVERGÊNCIA DE LOTE — " + str(item["divergencia_lotes"])
             + ". A quantidade pendente do produto é calculada pelo total "
               "baixado; diferenças entre lotes devem ser regularizadas "
               "separadamente no ERP."
         )
-    elif item.get("lotes_baixados_divergentes"):
+    elif item.get("lotes_baixados_divergentes") and "lote" not in item:
         st.warning("Baixa identificada em outro lote: " + str(item["lotes_baixados_divergentes"]))
-    if item.get("baixa_sem_lote"):
+    if item.get("baixa_sem_lote") and not item.get("lote"):
         st.warning("Existem baixas sem lote informado; não foram atribuídas aos lotes conferidos.")
     if item["saldo_compartilhado"]:
         st.info("O saldo deste produto e lote também é consultado por outras OPs. A conferência não reserva nem distribui esse saldo automaticamente.")
@@ -1134,11 +1126,8 @@ def _ops(model, view, token):
                         else:
                             st.info("Esta OP não possui materiais na fonte.")
                         st.caption(
-                            "A prévia reproduz o cabeçalho da OP e os 13 campos "
-                            "de materiais do R3 validado, com uma linha por "
-                            "OP + produto + lote, incluindo a previsão "
-                            "financeira de baixa. Atenções recebem amarelo; "
-                            "demais ocorrências críticas recebem vermelho."
+                            "Uma linha por OP, produto e lote. Vermelho: alerta ativo. "
+                            "Âmbar: troca de lote com total atendido ou etapa em acompanhamento."
                         )
                     st.markdown(
                         '<div class="fm-issue-mobile-hint">Deslize a tabela horizontalmente para consultar todas as colunas.</div>',
@@ -1209,7 +1198,7 @@ def _sources(model):
     st.markdown("**Critérios da conferência**")
     st.write("• O Relatório Geral continua sendo a fonte de separação, conferência, produto e lote. Quantidade atendida em linhas conferidas compõe a comparação.")
     st.write("• As baixas vêm exclusivamente do relatório OPS, com OP B, produto D, quantidade F, data K e lote N. São reconhecidas RE0 (TES 520/550), RE6 (550) e RE1 (999); DE0 (020) reduz a baixa líquida. PR0/010 continua fora. RE5/999 exige validação específica.")
-    st.write("• A chave da comparação é OP + produto + lote exato. Datas diferentes da mesma chave são somadas até a data-base do MES. Quantidades de outro lote não podem compensar pendências do lote conferido.")
+    st.write("• A chave da comparação é OP + produto + lote exato. Datas diferentes da mesma chave são somadas até a data-base do MES. A troca é exibida nos lotes envolvidos; se a baixa líquida total atender à necessidade, fica só como observação.")
     st.write("• Lotes sem informação não são atribuídos automaticamente. A conferência mostra a movimentação, sinaliza a inconsistência e preserva as quantidades originais.")
     st.write("• O estoque por endereço e lote continua vindo da fonte ENDEREÇO. A fonte OPS não identifica armazém e não é filtrada artificialmente por armazém.")
     st.write("• O KARDEX continua independente e permanece utilizado na análise gerencial de movimentações e TES.")
