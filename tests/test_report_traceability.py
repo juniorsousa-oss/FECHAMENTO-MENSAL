@@ -27,8 +27,8 @@ class ReportTraceabilityTests(unittest.TestCase):
         trace = reports_ui._stock_trace(imports, ["11/2026"])
         out = workbook(reports.export_stock(summaries, imports, start, end, trace=trace))
         self.assertEqual(out.sheetnames, ["Resumo Geral", "Por Armazém", "Por Tipo", "Evolução Mensal", reports.TRACE_SHEET])
-        self.assertEqual(out["Resumo Geral"]["D2"].value, 20)
-        recorded = dict(out[reports.TRACE_SHEET].values)
+        self.assertEqual(out["Resumo Geral"]["D5"].value, 20)
+        recorded = dict(out[reports.TRACE_SHEET].iter_rows(min_row=5, values_only=True))
         self.assertIn("Versão: 12", recorded["Fonte 11/2026 · prévia"])
         self.assertNotIn("Versão:", recorded["Fonte 10/2026 · saldo inicial"])
         self.assertIn("Atualização registrada", recorded["Fonte 10/2026 · saldo inicial"])
@@ -56,7 +56,7 @@ class ReportTraceabilityTests(unittest.TestCase):
             out = workbook(reports.export_kardex(pd.DataFrame(), {"grupos": []}, summary_only=concise, trace=trace))
             expected = ["Grupos e TES"] if concise else ["Grupos e TES", "Por OP", "Movimentações"]
             self.assertEqual(out.sheetnames, expected + [reports.TRACE_SHEET])
-            recorded = dict(out[reports.TRACE_SHEET].values)
+            recorded = dict(out[reports.TRACE_SHEET].iter_rows(min_row=5, values_only=True))
             self.assertIn("k1", recorded["Fonte KARDEX · 2026-11 / S2"])
             self.assertNotIn("Fonte KARDEX · 2026-11 / E2", recorded)
 

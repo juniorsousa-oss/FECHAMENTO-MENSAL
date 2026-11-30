@@ -18,6 +18,7 @@ import issue_check
 import lot_conference
 import operational_status as stages
 import reports
+import setta_excel as brand
 
 
 OP = "26015901001"
@@ -92,8 +93,8 @@ class LotReportTests(unittest.TestCase):
             self.assertEqual(line.alertas, [])
             self.assertEqual(result["lot_ops"].iloc[0].divergencias, 0)
             output = load_workbook(BytesIO(reports.export_issues(result))).active
-            self.assertEqual(output.cell(2, 25).value, lot_conference.CONFIRMED_DUPLICATE)
-            self.assertTrue(output.cell(2, 25).fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertEqual(output.cell(5, 25).value, lot_conference.CONFIRMED_DUPLICATE)
+            self.assertTrue(output.cell(5, 25).fill.fgColor.rgb.endswith("FFF3D6"))
 
             for items, ops in (
                 ([mes(LOT_A, 5)], [seed[0], {**seed[1], "documento": "NOVO"}]),
@@ -246,8 +247,8 @@ class LotReportTests(unittest.TestCase):
         })
         wb = load_workbook(BytesIO(reports.export_issues(result)))
         try:
-            self.assertIsNone(wb.active["Y2"].fill.patternType)
-            self.assertIsNone(wb.active["Y3"].fill.patternType)
+            self.assertIsNone(wb.active["Y5"].fill.patternType)
+            self.assertIsNone(wb.active["Y6"].fill.patternType)
         finally:
             wb.close()
 
@@ -310,17 +311,17 @@ class LotReportTests(unittest.TestCase):
         try:
             sheet = book.active
             self.assertEqual(sheet.max_column, 25)
-            self.assertEqual(sheet.max_row, 3)
-            self.assertEqual({sheet["O2"].value, sheet["O3"].value},
+            self.assertEqual(sheet.max_row, 6)
+            self.assertEqual({sheet["O5"].value, sheet["O6"].value},
                              {LOT_A, LOT_B})
-            self.assertEqual(sheet["T2"].value, 0)
-            self.assertEqual(sheet["T3"].value, 0)
-            self.assertEqual(sheet["Y2"].fill.patternType, "solid")
-            self.assertEqual(sheet["Y3"].fill.patternType, "solid")
-            self.assertTrue(sheet["Y2"].fill.fgColor.rgb.endswith("FFF3D6"))
-            self.assertTrue(sheet["Y3"].fill.fgColor.rgb.endswith("FFF3D6"))
-            self.assertEqual(sheet["F2"].value, 0)
-            self.assertEqual(sheet["F3"].value, 0)
+            self.assertEqual(sheet["T5"].value, 0)
+            self.assertEqual(sheet["T6"].value, 0)
+            self.assertEqual(sheet["Y5"].fill.patternType, "solid")
+            self.assertEqual(sheet["Y6"].fill.patternType, "solid")
+            self.assertTrue(sheet["Y5"].fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertTrue(sheet["Y6"].fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertEqual(sheet["F5"].value, 0)
+            self.assertEqual(sheet["F6"].value, 0)
         finally:
             book.close()
 
@@ -342,9 +343,9 @@ class LotReportTests(unittest.TestCase):
         # O alerta ativo é vermelho mesmo quando a causa é troca de lote.
         wb = load_workbook(BytesIO(reports.export_issues(result)), data_only=True)
         try:
-            self.assertTrue(wb.active["Y2"].fill.fgColor.rgb.endswith("FDE8E8"))
-            self.assertTrue(wb.active["Y3"].fill.fgColor.rgb.endswith("FDE8E8"))
-            self.assertEqual(wb.active["F2"].value, 2)
+            self.assertTrue(wb.active["Y5"].fill.fgColor.rgb.endswith("FDE8E8"))
+            self.assertTrue(wb.active["Y6"].fill.fgColor.rgb.endswith("FDE8E8"))
+            self.assertEqual(wb.active["F5"].value, 2)
         finally:
             wb.close()
 
@@ -383,7 +384,7 @@ class LotReportTests(unittest.TestCase):
                          stages.SEPARADO_SEM_CONFERENCIA)
         wb = load_workbook(BytesIO(reports.export_issues(waiting)), data_only=True)
         try:
-            self.assertTrue(wb.active["Y2"].fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertTrue(wb.active["Y5"].fill.fgColor.rgb.endswith("FFF3D6"))
         finally:
             wb.close()
 
@@ -526,14 +527,14 @@ class LotReportTests(unittest.TestCase):
         excel = load_workbook(BytesIO(reports.export_issues(result, trace=[("Relatório", "Baixas")])))
         try:
             ws = excel.active
-            self.assertEqual(ws.freeze_panes, "B2")
-            self.assertEqual(ws.auto_filter.ref, "A1:Y5")
-            self.assertEqual(ws["A1"].font.name, "Aptos")
-            self.assertTrue(ws["A1"].fill.fgColor.rgb.endswith(reports.HEADER))
-            self.assertTrue(ws["A1"].border.bottom.color.rgb.endswith(reports.SETTA_ACCENT))
-            self.assertEqual(ws["A2"].alignment.indent, 1)
-            self.assertTrue(ws["Y3"].fill.fgColor.rgb.endswith(reports.WARNING))
-            self.assertIsNone(ws["Y2"].fill.patternType)
+            self.assertEqual(ws.freeze_panes, "B5")
+            self.assertEqual(ws.auto_filter.ref, "A4:Y8")
+            self.assertEqual(ws["A4"].font.name, "Calibri")
+            self.assertTrue(ws["A4"].fill.fgColor.rgb.endswith(brand.HEADER))
+            self.assertTrue(ws["A2"].fill.fgColor.rgb.endswith(brand.YELLOW))
+            self.assertEqual(ws["A5"].alignment.indent, 1)
+            self.assertTrue(ws["Y6"].fill.fgColor.rgb.endswith("FDE8E8"))
+            self.assertIsNone(ws["Y5"].fill.patternType)
             self.assertIn(reports.TRACE_SHEET, excel.sheetnames)
         finally:
             excel.close()
@@ -586,7 +587,7 @@ class LotReportTests(unittest.TestCase):
         try:
             worksheet = wb.active
             self.assertEqual(
-                {worksheet["Y2"].value, worksheet["Y3"].value},
+                {worksheet["Y5"].value, worksheet["Y6"].value},
                 table_labels,
             )
         finally:

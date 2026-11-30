@@ -7,8 +7,9 @@ from io import BytesIO
 import json
 
 import pandas as pd
-from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+import setta_excel as brand
 
 TABLES = (
     ("RESUMO_OP", "ops"),
@@ -80,33 +81,27 @@ def export_complete_report(model: dict) -> bytes:
             "valor": value,
         }
     with pd.ExcelWriter(output, engine="openpyxl") as excel:
-        summary.to_excel(excel, sheet_name="PARAMETROS", index=False)
+        summary.to_excel(excel, sheet_name="PARAMETROS", index=False, startrow=brand.HEADER_ROW - 1)
         for sheet, key in TABLES:
             frame = _frame(model.get(key))
             if frame.empty and len(frame.columns) == 0:
                 frame = pd.DataFrame(columns=["SEM REGISTROS"])
-            frame.to_excel(excel, sheet_name=sheet, index=False)
-        _frame(sources).to_excel(excel, sheet_name="FONTES", index=False)
+            frame.to_excel(excel, sheet_name=sheet, index=False, startrow=brand.HEADER_ROW - 1)
+        _frame(sources).to_excel(excel, sheet_name="FONTES", index=False, startrow=brand.HEADER_ROW - 1)
         _frame([{"intervalo_inicio": start, "intervalo_fim": end}
                 for start, end in coverage.get("intervalos") or []]).to_excel(
-                    excel, sheet_name="COBERTURA", index=False)
+                    excel, sheet_name="COBERTURA", index=False, startrow=brand.HEADER_ROW - 1)
         for worksheet in excel.book.worksheets:
-            worksheet.freeze_panes = "A2"
-            worksheet.sheet_view.showGridLines = False
-            worksheet.auto_filter.ref = worksheet.dimensions
-            for cell in worksheet[1]:
-                cell.fill = PatternFill("solid", fgColor="111827")
-                cell.font = Font(color="FFFFFF", bold=True)
-                cell.alignment = Alignment(vertical="center", wrap_text=True)
-            worksheet.row_dimensions[1].height = 29
-            for col_cells in worksheet.columns:
-                letter = get_column_letter(col_cells[0].column)
+            if worksheet.max_row < brand.HEADER_ROW:
+                worksheet.cell(brand.HEADER_ROW, 1, "SEM REGISTROS")
+            for col in range(1, worksheet.max_column + 1):
                 max_width = max(
-                    [len(str(cell.value or "")) for cell in list(col_cells)[:200]] or [10]
+                    (len(str(worksheet.cell(row, col).value or ""))
+                     for row in range(brand.HEADER_ROW, min(201 + brand.HEADER_ROW, worksheet.max_row + 1))),
+                    default=10,
                 )
-                worksheet.column_dimensions[letter].width = min(max(max_width + 3, 13), 55)
-            for row in worksheet.iter_rows(min_row=2):
-                for cell in row:
-                    if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
-                        cell.number_format = "#,##0.######"
+                worksheet.column_dimensions[get_column_letter(col)].width = min(max(max_width + 5, 16), 55)
+            brand.banner(worksheet, "Conferência de baixas  /  " + worksheet.title.replace("_", " "),
+                         worksheet.max_column, str(model.get("as_of") or "Fechamento Mensal"))
+            brand.apply_table(worksheet, numeric_format="#,##0.######")
     return output.getvalue()

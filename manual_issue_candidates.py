@@ -365,6 +365,7 @@ def export_excel(result: dict) -> bytes:
         "Baixas Manuais Candidatas",
         [label for label, key in COLUMNS],
         quantity={i for i, (_, key) in enumerate(COLUMNS) if key in NUMERICS},
+        context=str((result.get("summary") or {}).get("data_corte_mes") or "Fechamento Mensal"),
     )
     for row in result.get("rows") or []:
         values = [

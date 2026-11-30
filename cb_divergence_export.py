@@ -11,8 +11,9 @@ import math
 
 import pandas as pd
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+import setta_excel as brand
 
 HEADERS = [
     "Código", "Descrição", "Categoria", "U.M.", "Armazém(ns)",
@@ -141,43 +142,24 @@ def export_divergences(reconciliation: pd.DataFrame, competencia: date) -> bytes
     wb = Workbook()
     ws = wb.active
     ws.title = "Divergências"
-    ws.sheet_view.showGridLines = False
-
-    # Orientações no próprio arquivo evitam importar a diferença como ajuste
-    # definitivo sem checar movimentos posteriores no Protheus.
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(HEADERS))
-    ws["A1"] = f"SETTA | CONFERÊNCIA DE CHAPAS E BARRAMENTOS | {competencia:%m/%Y}"
-    ws["A1"].font = Font(name="Aptos", size=14, color="FFFFFF", bold=True)
-    ws["A1"].fill = PatternFill("solid", fgColor="17263D")
-    ws["A1"].alignment = Alignment(vertical="center")
-    ws.row_dimensions[1].height = 29
-
-    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(HEADERS))
-    ws["A2"] = (
-        "PLANILHA DE APOIO À REGULARIZAÇÃO — NÃO É UMA CARGA PROTHEUS. "
-        "Diferença = físico − menor saldo entre fechamento e atual. "
-        "Validar saldo vigente, armazém e TES antes de lançar qualquer ajuste."
-    )
-    ws["A2"].font = Font(name="Aptos", size=10, color="7C3A10", bold=True)
-    ws["A2"].fill = PatternFill("solid", fgColor="FFF2DC")
-    ws["A2"].alignment = Alignment(vertical="center", wrap_text=True)
-    ws.row_dimensions[2].height = 30
-
-    ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=len(HEADERS))
-    ws["A3"] = (
-        f"{len(rows)} material(is) divergente(s). "
-        "Redução: físico menor que base; acréscimo: físico maior que base. "
-        "Itens tolerados ou removidos manualmente da análise não são exportados."
-    )
-    ws["A3"].font = Font(name="Aptos", size=10, color="354A67")
-    ws.row_dimensions[3].height = 19
+    brand.banner(ws, "Conferência de chapas e barramentos", len(HEADERS),
+                 f"Competência {competencia:%m/%Y}", spacer=False)
+    # Aviso operacional indispensável: o documento não é uma carga Protheus.
+    for n, message, kind, height in (
+        (3, "PLANILHA DE APOIO À REGULARIZAÇÃO — NÃO É UMA CARGA PROTHEUS. "
+            "Diferença = físico − menor saldo entre fechamento e atual. "
+            "Validar saldo vigente, armazém e TES antes de lançar qualquer ajuste.", "attention", 30),
+        (4, f"{len(rows)} material(is) divergente(s). Redução: físico menor que base; "
+            "acréscimo: físico maior que base. Itens tolerados ou removidos não são exportados.", "body", 22),
+    ):
+        ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=len(HEADERS))
+        brand.apply(ws.cell(n, 1, message), kind, multiline=True)
+        ws.row_dimensions[n].height = height
 
     header_row = 5
     for index, label in enumerate(HEADERS, start=1):
         cell = ws.cell(header_row, index, label)
-        cell.font = Font(name="Aptos", size=10, color="FFFFFF", bold=True)
-        cell.fill = PatternFill("solid", fgColor="223C60")
-        cell.alignment = Alignment(vertical="center", wrap_text=True)
+        brand.apply(cell, "header", horizontal="center")
         letter = get_column_letter(index)
         if label in {"Descrição", "Fontes da contagem", "Atenção no ERP", "Tratativa / Observações"}:
             ws.column_dimensions[letter].width = 42
@@ -189,12 +171,11 @@ def export_divergences(reconciliation: pd.DataFrame, competencia: date) -> bytes
             ws.column_dimensions[letter].width = min(25, max(18, len(label) + 2))
     ws.row_dimensions[header_row].height = 32
     for rindex, row in enumerate(rows, start=header_row + 1):
+        height = 22
         for cindex, label in enumerate(HEADERS, start=1):
             value = row.get(label)
             cell = ws.cell(rindex, cindex, value)
-            cell.font = Font(name="Aptos", size=10, color="21344A")
-            if rindex % 2 == 0:
-                cell.fill = PatternFill("solid", fgColor="F0F5FA")
+
             if label == "Código":
                 cell.number_format = "@"
             elif label in NUMERIC_FIELDS:
@@ -203,14 +184,15 @@ def export_divergences(reconciliation: pd.DataFrame, competencia: date) -> bytes
                 cell.number_format = "#,##0.000000;[Red](#,##0.000000)"
             elif label in MONEY_FIELDS:
                 cell.number_format = '"R$ " #,##0.00;[Red]("R$ " #,##0.00)'
-            if label == "Ação indicativa" and value == "REDUÇÃO DE SALDO":
-                cell.font = Font(name="Aptos", size=10, color="B42318", bold=True)
-            if label == "Atenção no ERP" and value:
-                cell.font = Font(name="Aptos", size=10, color="9A3412")
-            cell.alignment = Alignment(vertical="center", wrap_text=label in {
-                "Descrição", "Fontes da contagem", "Atenção no ERP", "Tratativa / Observações"
-            })
-        ws.row_dimensions[rindex].height = 22
+            kind = ("warning" if label == "Ação indicativa" and value == "REDUÇÃO DE SALDO"
+                    else "attention" if label == "Atenção no ERP" and value else "body")
+            multiline = label in {"Descrição", "Fontes da contagem", "Atenção no ERP", "Tratativa / Observações"}
+            brand.apply(cell, kind, shade=brand.ZEBRA if rindex % 2 else brand.WHITE,
+                        horizontal="right" if isinstance(value, (int, float)) else "left",
+                        multiline=multiline, padding=2 if multiline else 1)
+            if multiline:
+                height = max(height, brand.row_height(value, ws.column_dimensions[get_column_letter(cindex)].width))
+        ws.row_dimensions[rindex].height = height
 
     ws.freeze_panes = "C6"
     ws.auto_filter.ref = f"A5:{get_column_letter(len(HEADERS))}{header_row + len(rows)}"

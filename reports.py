@@ -13,15 +13,11 @@ import math
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+import setta_excel as brand
 
-HEADER = "17243B"
-LINE = "F2F6FB"
-WARNING = "FDE8E8"
-ATTENTION = "FFF3D6"
-SETTA_ACCENT = "FFBB00"
+
 MONEY_FORMAT = '#,##0.00;[Red](#,##0.00)'
 # "General" respeita a configuração regional do Excel e evita o
 # separador decimal isolado que o formato #,##0.###### gerava no pt-BR.
@@ -221,6 +217,16 @@ def ops_with_activity(model: dict, start: date | None, end: date | None,
     )["selected"]
 
 
+def period_caption(start=None, end=None):
+    if start and end:
+        return f"{start:%d/%m/%Y} a {end:%d/%m/%Y}"
+    if start:
+        return f"A partir de {start:%d/%m/%Y}"
+    if end:
+        return f"Até {end:%d/%m/%Y}"
+    return "Fechamento Mensal"
+
+
 class _Excel:
     """Escrita streaming com cabeçalho fixo, autofiltro e formatação de colunas."""
     def __init__(self):
@@ -228,13 +234,9 @@ class _Excel:
         self.sheets = {}
 
     def sheet(self, name, headers, *, money=(), quantity=(), percent=(),
-              alert_column=None, setta_detail=False):
+              alert_column=None, setta_detail=False, context="", widths=None):
         ws = self.workbook.create_sheet(name[:31])
-        ws.sheet_view.showGridLines = False
-        ws.freeze_panes = "B2" if setta_detail else "A2"
-        if setta_detail:
-            ws.sheet_properties.tabColor = SETTA_ACCENT
-            ws.sheet_format.defaultRowHeight = 22
+        ws.freeze_panes = f"{'B' if setta_detail else 'A'}{brand.HEADER_ROW + 1}"
         for i, header in enumerate(headers, 1):
             width = min(60, max(16, len(header) + 4))
             if header in ("Descrição", "Outros endereços", "Resultado"):
@@ -242,46 +244,39 @@ class _Excel:
             if setta_detail:
                 width = {"OP": 17, "Produto": 15, "Lotes": 16, "Cliente": 38,
                          "Descrição": 52, "Resultado": 53}.get(header, width + 2)
-            ws.column_dimensions[get_column_letter(i)].width = width
+            ws.column_dimensions[get_column_letter(i)].width = (widths or {}).get(header, width)
         self.sheets[name] = (ws, list(headers), set(money), set(quantity),
-                             set(percent), alert_column, setta_detail, 1)
+                             set(percent), alert_column, brand.HEADER_ROW)
+        brand.banner(ws, name, len(headers), context, streaming=True)
         self.add(name, headers, header=True)
         return ws
 
     def add(self, name, values, *, header=False, alert=False,
             attention=False):
-        ws, headers, money, quantities, percents, alert_column, setta_detail, count = self.sheets[name]
+        ws, headers, money, quantities, percents, alert_column, count = self.sheets[name]
         row = []
+        height = 34 if header else 22
         for i, value in enumerate(values):
             value = _cell(value)
             c = WriteOnlyCell(ws, value)
             if isinstance(value, str):
                 c.data_type = "s"
             if header:
-                c.fill = PatternFill("solid", fgColor=HEADER)
-                c.font = Font(name="Aptos", size=10, bold=True, color="FFFFFF")
-                c.alignment = Alignment(vertical="center", wrap_text=True,
-                                        indent=1 if setta_detail else 0)
-                if setta_detail:
-                    c.border = Border(bottom=Side(style="medium", color=SETTA_ACCENT))
+                brand.apply(c, "header", horizontal="center")
             else:
-                c.font = Font(name="Aptos", size=10, color="17243B")
-                if setta_detail:
-                    numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
-                    c.alignment = Alignment(horizontal="right" if numeric else "left",
-                                            vertical="center", indent=1)
-                if alert and (alert_column is None or alert_column == i):
-                    c.fill = PatternFill("solid", fgColor=WARNING)
-                    if alert_column == i:
-                        c.font = Font(name="Aptos", size=10, color="991B1B", bold=True)
-                elif attention and (alert_column is None or alert_column == i):
-                    c.fill = PatternFill("solid", fgColor=ATTENTION)
-                    if alert_column == i:
-                        c.font = Font(name="Aptos", size=10, color="92400E", bold=True)
-                elif count % 2 == 0 and i != alert_column:
-                    # Na Conferência, Resultado sem alerta fica sem
-                    # demarcação (inclusive nas linhas alternadas).
-                    c.fill = PatternFill("solid", fgColor=LINE)
+                marked = alert_column is None or alert_column == i
+                kind = "warning" if alert and marked else "attention" if attention and marked else "body"
+                numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+                multiline = not numeric and (
+                    headers[i] in ("Descrição", "Resultado", "Cliente", "Outros endereços", "Valor")
+                    or (isinstance(value, str) and len(value) > 30)
+                )
+                brand.apply(c, kind,
+                            shade=("transparent" if i == alert_column else brand.ZEBRA if count % 2 == 0 else brand.WHITE),
+                            horizontal="right" if numeric else "left",
+                            padding=2 if multiline else 1, multiline=multiline)
+                if multiline:
+                    height = max(height, brand.row_height(value, ws.column_dimensions[get_column_letter(i+1)].width))
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     if i in money:
                         c.number_format = MONEY_FORMAT
@@ -292,14 +287,16 @@ class _Excel:
                     elif i in percents:
                         c.number_format = PERCENT_FORMAT
             row.append(c)
+        ws.row_dimensions[count].height = height
         ws.append(row)
-        self.sheets[name] = (ws, headers, money, quantities, percents, alert_column, setta_detail, count + 1)
-        if header:
-            ws.row_dimensions[1].height = 32
+        self.sheets[name] = (ws, headers, money, quantities, percents, alert_column, count + 1)
+
+    def set_filters(self):
+        for name, (ws, headers, *_rest) in self.sheets.items():
+            ws.auto_filter.ref = f"A{brand.HEADER_ROW}:{get_column_letter(len(headers))}{self.sheets[name][-1] - 1}"
 
     def save(self) -> bytes:
-        for name, (ws, headers, *_rest) in self.sheets.items():
-            ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{self.sheets[name][-1] - 1}"
+        self.set_filters()
         output = BytesIO()
         self.workbook.save(output)
         return output.getvalue()
@@ -314,12 +311,12 @@ def write_trace_sheet(workbook, trace: list[tuple[str, object]]) -> None:
         return
     table = _Excel()
     table.workbook = workbook
-    ws = table.sheet(TRACE_SHEET, ["Informação", "Valor"])
-    ws.column_dimensions["A"].width = 36
-    ws.column_dimensions["B"].width = 90
+    table.sheet(TRACE_SHEET, ["Informação", "Valor"], context="Fechamento Mensal",
+                widths={"Informação": 36, "Valor": 90})
     for label, value in trace:
         if value is not None and value != "":
             table.add(TRACE_SHEET, [label, value])
+    table.set_filters()
 
 
 def trace_source(label: str, meta: dict, *, version=None) -> tuple[str, str] | None:
@@ -409,7 +406,7 @@ def export_stock(summaries: list[dict], imports: list[dict],
         ]
         offset = 1 if len(headers) == 8 else 0
         wb.sheet(name, headers, money={i + offset for i in (1, 2, 3)},
-                 percent={4 + offset})
+                 percent={4 + offset}, context=period_caption(start, end))
         for row in rows:
             wb.add(name, row)
     write_trace_sheet(wb.workbook, trace or [])
@@ -594,7 +591,7 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
         "Conferência de Baixas", OP_COLUMNS,
         quantity={OP_COLUMNS.index(name) for name in ISSUE_QUANTITY_NAMES | ISSUE_COUNT_NAMES},
         money={OP_COLUMNS.index(name) for name in ISSUE_MONEY_NAMES},
-        alert_column=OP_COLUMNS.index("Resultado"), setta_detail=True,
+        alert_column=OP_COLUMNS.index("Resultado"), setta_detail=True, context=period_caption(start, end),
     )
     import lot_conference
     for values, has_alert in records:

@@ -115,11 +115,11 @@ class BusinessRulesTests(unittest.TestCase):
                     "SALDOS_ENDERECOS", "MOVIMENTOS_KARDEX", "FONTES", "COBERTURA"}
         self.assertEqual(set(wb.sheetnames), expected)
         ws = wb["PRODUTOS"]
-        heads = [cell.value for cell in next(ws.iter_rows(min_row=1, max_row=1))]
-        data = [cell.value for cell in next(ws.iter_rows(min_row=2, max_row=2))]
+        heads = [cell.value for cell in next(ws.iter_rows(min_row=4, max_row=4))]
+        data = [cell.value for cell in next(ws.iter_rows(min_row=5, max_row=5))]
         self.assertEqual(data[heads.index("baixada")], 7)
         self.assertIn("E-", str(data[heads.index("outros_enderecos")]) if data[heads.index("outros_enderecos")] else "E-")
-        self.assertEqual(wb["MOVIMENTOS_KARDEX"].max_row, 2)
+        self.assertEqual(wb["MOVIMENTOS_KARDEX"].max_row, 5)
         wb.close()
 
 

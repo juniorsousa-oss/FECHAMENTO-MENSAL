@@ -85,7 +85,7 @@ class SettaWorkbookRulesTest(unittest.TestCase):
             book = load_workbook(content, read_only=True, data_only=True)
             try:
                 data = {record[12]: (record[5], record[6]) for record in
-                        book["Movimentações"].iter_rows(min_row=2, values_only=True)}
+                        book["Movimentações"].iter_rows(min_row=5, values_only=True)}
                 self.assertEqual(data["old"], ("SEM GRUPO", "SEM GRUPO"))
                 self.assertEqual(data["new"], ("COMPRAS", "COMPRAS"))
                 self.assertEqual(data["T001"], ("FLUXO DE ESTOQUE", "MATERIAL DE CONSUMO"))
