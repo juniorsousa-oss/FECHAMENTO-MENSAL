@@ -105,6 +105,18 @@ class FallbackFonteGeralTests(unittest.TestCase):
 
 
 class IssueCheckUITests(unittest.TestCase):
+    def test_source_date_mismatch_is_not_a_banner_but_other_warnings_remain(self):
+        program = PROGRAM.replace(
+            "ui.render_results(model, today=",
+            'model["source_meta"]["endereco"]["last_file_name"] = "base_22-10-2026.xlsx"\n'
+            'model["source_meta"]["relatorio_geral"]["diagnostico_leitura"] = "Aviso técnico do leiaute"\n'
+            "ui.render_results(model, today=",
+        )
+        app = AppTest.from_string(program, default_timeout=20).run()
+        self.assertFalse(app.exception)
+        self.assertEqual([entry.value for entry in app.warning], ["Aviso técnico do leiaute"])
+        self.assertTrue(any("OP 26000101001" in button.label for button in app.button))
+
     def test_switching_op_keeps_headers_and_only_one_details_table(self):
         app = AppTest.from_string(PROGRAM, default_timeout=20).run()
         next(x for x in app.selectbox if x.label == "Mostrar").set_value("Todos")
