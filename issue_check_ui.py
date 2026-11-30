@@ -1028,7 +1028,9 @@ def _op_metadata(context: dict) -> str:
     ) + "</div>"
 
 
+@st.fragment
 def _ops(model, view, token):
+    """Atualiza apenas a lista e o detalhe, sem redesenhar filtros e resumo."""
     rank = view.groupby("op")["divergente"].sum().sort_values(ascending=False, kind="stable")
     numbers = rank.index.tolist()
     size = 10
@@ -1049,7 +1051,7 @@ def _ops(model, view, token):
         visible[result_column].isin(lot_conference.ATTENTION_RESULTS)
         .groupby(visible["op"]).sum().to_dict()
     )
-    with st.container(key="fm_issue_ops"):
+    with st.container(key="fm_issue_accordion"):
         for number in visible_numbers:
             context = info.get(number)
             if context is None:
@@ -1074,80 +1076,81 @@ def _ops(model, view, token):
             title += " · " + summary
             css_key = "fm_issue_op_alert_" if issues else "fm_issue_op_ok_"
             is_open = st.session_state.get("fm_issue_open_op") == number
-            with st.container(key=css_key + number):
-                st.button(
-                    title, icon=":material/expand_less:" if is_open else ":material/expand_more:",
-                    key="fm_issue_select_" + number, use_container_width=True,
-                    on_click=_toggle_issue_op, args=(number,),
-                )
-            if is_open:
-                group = visible.loc[visible["op"] == number]
-                with st.container(key="fm_issue_op_detail_" + number):
-                    st.markdown(_op_metadata(context), unsafe_allow_html=True)
-                    st.caption(f"{separated} separados · {confirmed} conferidos · {discharged} baixados")
-                    alerts_only = group.loc[group["divergente"]]
-                    mode = "Todos"
-                    if not alerts_only.empty and len(alerts_only) < len(group):
-                        mode = st.radio("Materiais", ["Com alerta", "Todos"], horizontal=True,
-                                        key="fm_issue_material_scope_" + number)
-                        if mode == "Com alerta":
-                            group = alerts_only
-                    if st.toggle(
-                        "PRÉVIA DO EXCEL · MESMO FORMATO DA CONFERÊNCIA",
-                        key="fm_issue_excel_preview_" + number, value=False,
-                    ):
-                        from reports import OP_COLUMNS, issue_detail_rows
-                        prices, price_meta = _optional_catalog_prices()
-                        preview = issue_detail_rows(
-                            {**model, "catalog_prices": prices}, {number},
-                        )
-                        if price_meta.get("erro"):
+            with st.container(key="fm_issue_card_" + number):
+                with st.container(key=css_key + number):
+                    st.button(
+                        title, icon=":material/expand_more:",
+                        key="fm_issue_select_" + number, use_container_width=True,
+                        on_click=_toggle_issue_op, args=(number,),
+                    )
+                if is_open:
+                    group = visible.loc[visible["op"] == number]
+                    with st.container(key="fm_issue_op_detail_" + number):
+                        st.markdown(_op_metadata(context), unsafe_allow_html=True)
+                        st.caption(f"{separated} separados · {confirmed} conferidos · {discharged} baixados")
+                        alerts_only = group.loc[group["divergente"]]
+                        mode = "Todos"
+                        if not alerts_only.empty and len(alerts_only) < len(group):
+                            mode = st.radio("Materiais", ["Com alerta", "Todos"], horizontal=True,
+                                            key="fm_issue_material_scope_" + number)
+                            if mode == "Com alerta":
+                                group = alerts_only
+                        if st.toggle(
+                            "PRÉVIA DO EXCEL · MESMO FORMATO DA CONFERÊNCIA",
+                            key="fm_issue_excel_preview_" + number, value=False,
+                        ):
+                            from reports import OP_COLUMNS, issue_detail_rows
+                            prices, price_meta = _optional_catalog_prices()
+                            preview = issue_detail_rows(
+                                {**model, "catalog_prices": prices}, {number},
+                            )
+                            if price_meta.get("erro"):
+                                st.caption(
+                                    "Valor previsto da baixa indisponível: "
+                                    + str(price_meta["erro"])
+                                )
+                            preview_df = pd.DataFrame(
+                                [values for values, _ in preview],
+                                columns=OP_COLUMNS,
+                            )
+                            if not preview_df.empty:
+                                colors = [
+                                    _result_style({
+                                        "Resultado": values[-1],
+                                        "divergente": alert,
+                                    })
+                                    for values, alert in preview
+                                ]
+                                styled_preview = preview_df.style.apply(
+                                    lambda _: colors, axis=0, subset=["Resultado"]
+                                )
+                                st.dataframe(
+                                    styled_preview, hide_index=True,
+                                    use_container_width=True,
+                                )
+                            else:
+                                st.info("Esta OP não possui materiais na fonte.")
                             st.caption(
-                                "Valor previsto da baixa indisponível: "
-                                + str(price_meta["erro"])
+                                "Uma linha por OP, produto e lote. Vermelho: alerta ativo. "
+                                "Âmbar: observação (troca de lote, duplicidade confirmada ou etapa em acompanhamento)."
                             )
-                        preview_df = pd.DataFrame(
-                            [values for values, _ in preview],
-                            columns=OP_COLUMNS,
+                        st.markdown(
+                            '<div class="fm-issue-mobile-hint">Deslize a tabela horizontalmente para consultar todas as colunas.</div>',
+                            unsafe_allow_html=True,
                         )
-                        if not preview_df.empty:
-                            colors = [
-                                _result_style({
-                                    "Resultado": values[-1],
-                                    "divergente": alert,
-                                })
-                                for values, alert in preview
-                            ]
-                            styled_preview = preview_df.style.apply(
-                                lambda _: colors, axis=0, subset=["Resultado"]
-                            )
-                            st.dataframe(
-                                styled_preview, hide_index=True,
-                                use_container_width=True,
-                            )
-                        else:
-                            st.info("Esta OP não possui materiais na fonte.")
-                        st.caption(
-                            "Uma linha por OP, produto e lote. Vermelho: alerta ativo. "
-                            "Âmbar: observação (troca de lote, duplicidade confirmada ou etapa em acompanhamento)."
+                        selection = _table(
+                            group, ["codigo", "descricao", "lotes", "necessaria", "separada",
+                                    "conferida", "baixada", "pendente", "saldo", "saldo_g9_prod",
+                                    "outros_enderecos",
+                                    "resultado_lote" if "resultado_lote" in group.columns else "status"],
+                            key=f"fm_issue_material_row_{number}_{token}_{mode}",
+                            selectable=True,
                         )
-                    st.markdown(
-                        '<div class="fm-issue-mobile-hint">Deslize a tabela horizontalmente para consultar todas as colunas.</div>',
-                        unsafe_allow_html=True,
-                    )
-                    selection = _table(
-                        group, ["codigo", "descricao", "lotes", "necessaria", "separada",
-                                "conferida", "baixada", "pendente", "saldo", "saldo_g9_prod",
-                                "outros_enderecos",
-                                "resultado_lote" if "resultado_lote" in group.columns else "status"],
-                        key=f"fm_issue_material_row_{number}_{token}_{mode}",
-                        selectable=True,
-                    )
-                    item = _material_at_position(group, selection)
-                    if item is not None:
-                        with st.container(key="fm_issue_evidence_" + number):
-                            st.markdown("**EVIDÊNCIAS DO MATERIAL SELECIONADO**")
-                            _details(model, item)
+                        item = _material_at_position(group, selection)
+                        if item is not None:
+                            with st.container(key="fm_issue_evidence_" + number):
+                                st.markdown("**EVIDÊNCIAS DO MATERIAL SELECIONADO**")
+                                _details(model, item)
     if pages > 1:
         previous, counter, following = st.columns([1, 2, 1])
         with previous:
