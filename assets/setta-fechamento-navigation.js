@@ -1,6 +1,6 @@
 (() => {
   // O HTML do topo é reemitido pelo Streamlit; o listener é único por página.
-  const assetVersion = 4;
+  const assetVersion = 5;
   if (window.__settaFechamentoNavigation?.version === assetVersion) return;
   const previous = window.__settaFechamentoNavigation;
   if (previous === true) return; // Live sessions running the legacy script switch on refresh.
@@ -95,14 +95,35 @@
     delete root.dataset.settaPageUpdating;
     delete root.dataset.settaInventoryNavigating;
     delete root.dataset.settaNavPlaceholder;
+    syncOpHeaders();
   }
-  function finishOp(animate) {
-    if (animate && op?.target) {
-      marker('.st-key-fm_issue_op_detail_' + op.target)?.setAttribute('data-setta-op-entering', '');
-    }
+  const accordion = () => marker('.st-key-fm_issue_accordion');
+  const currentOp = () => marker('[data-setta-op-pronta]')?.dataset.settaOpPronta;
+  function syncOpHeaders() {
+    const opened = currentOp();
+    accordion()?.querySelectorAll('[class*="st-key-fm_issue_select_"] button').forEach(button => {
+      const id = button.closest('[class*="st-key-fm_issue_select_"]')
+        ?.className.match(/\bst-key-fm_issue_select_(\d+)\b/)?.[1];
+      if (id) button.setAttribute('aria-expanded', String(id === opened));
+    });
+  }
+  function finishOp(complete) {
+    const id = op?.clicked;
     op = null;
     delete root.dataset.settaOpTransition;
-    delete root.dataset.settaOpPlaceholder;
+    accordion()?.removeAttribute('aria-busy');
+    syncOpHeaders();
+    if (complete && id) {
+      const button = marker('.st-key-fm_issue_select_' + id + ' button');
+      if (button && (document.activeElement === document.body || button === document.activeElement)) {
+        button.focus({preventScroll:true});
+        const bounds = button.getBoundingClientRect();
+        const top = marker('.setta-inv-top')?.getBoundingClientRect().bottom || 0;
+        if (bounds.top < top || bounds.bottom > window.innerHeight) {
+          button.scrollIntoView({block:'nearest'});
+        }
+      }
+    }
   }
   function pageSurface() {
     const route = renderedRoute();
@@ -133,6 +154,7 @@
     }
     const surface = pageSurface();
     if (surface && (running || isStale(surface))) beginPage();
+    else syncOpHeaders();
   }
   const runObserver = new MutationObserver(observeRun);
   runObserver.observe(document.body, {
@@ -168,8 +190,7 @@
       if (op) {
         const elapsed = now - op.start;
         const ready = marker('[data-setta-op-pronta]');
-        const list = marker('.st-key-fm_issue_ops');
-        if (elapsed > 150) root.dataset.settaOpPlaceholder = 'true';
+        const list = accordion();
         const complete = !running && live(ready) && ready.dataset.settaOpPronta === op.target
           && list && !isStale(list);
         if (stable(op, complete)) finishOp(true);
@@ -188,11 +209,16 @@
     if (!page && opButton && !opButton.disabled) {
       const wrap = opButton.closest('[class*="st-key-fm_issue_select_"]');
       const id = [...wrap.classList].find(k => /^st-key-fm_issue_select_[0-9]+$/.test(k))?.split('_').at(-1);
-      const current = marker('[data-setta-op-pronta]')?.dataset.settaOpPronta;
+      const current = currentOp();
+      if (op) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (id && current !== undefined) {
-        document.querySelectorAll('[data-setta-op-entering]').forEach(el => el.removeAttribute('data-setta-op-entering'));
-        op = {target: id === current ? '' : id, start: performance.now()};
+        op = {target: id === current ? '' : id, clicked: id, start: performance.now()};
         root.dataset.settaOpTransition = 'true';
+        accordion()?.setAttribute('aria-busy', 'true');
         watch();
       }
       return;
