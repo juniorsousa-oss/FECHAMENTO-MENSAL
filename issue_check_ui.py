@@ -441,6 +441,9 @@ def _band():
       .st-key-fm_issue_class_group{min-height:0!important}
     }
     .fm-issue-mobile-hint{display:none}
+    @media(min-width:901px){
+      [data-testid="stElementContainer"]:has(.fm-issue-mobile-hint){display:none}
+    }
     @media(max-width:900px){
       /* Cabeçalho institucional mais enxuto apenas nesta tela */
       .setta-logo-card{min-height:77px!important;padding:.65rem 1rem!important;margin-bottom:1rem!important}
@@ -771,6 +774,17 @@ def _result_style(row: dict) -> str:
     return ""
 
 
+_GRID_ROW_HEIGHT = 35
+
+
+def _grid_height(row_count: int) -> int | str:
+    # A altura automática do Streamlit mostra até 10 linhas sem reservar
+    # linhas falsas. Em grades maiores, preserve o limite e a rolagem.
+    if row_count <= 10:
+        return "auto"
+    return min(620, (row_count + 1) * _GRID_ROW_HEIGHT + 16)
+
+
 def _table(frame: pd.DataFrame, columns=None, *, key=None, selectable=False):
     if frame.empty:
         st.info("Nenhum registro neste recorte.")
@@ -796,7 +810,7 @@ def _table(frame: pd.DataFrame, columns=None, *, key=None, selectable=False):
         styled = styled.apply(lambda _: colors, axis=0, subset=["Resultado"])
     opts = {
         "hide_index": True, "width": "stretch", "key": key,
-        "height": min(620, max(120, 77 + 35 * min(len(shown), 100))),
+        "height": _grid_height(len(shown)), "row_height": _GRID_ROW_HEIGHT,
         "column_config": {
             "Descrição": st.column_config.TextColumn(width="large"),
             "Outros endereços": st.column_config.TextColumn(width="large"),
@@ -1125,8 +1139,8 @@ def _ops(model, view, token):
                                     lambda _: colors, axis=0, subset=["Resultado"]
                                 )
                                 st.dataframe(
-                                    styled_preview, hide_index=True,
-                                    use_container_width=True,
+                                    styled_preview, hide_index=True, width="stretch",
+                                    height=_grid_height(len(preview_df)), row_height=_GRID_ROW_HEIGHT,
                                 )
                             else:
                                 st.info("Esta OP não possui materiais na fonte.")
