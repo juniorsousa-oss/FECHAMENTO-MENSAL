@@ -1242,9 +1242,6 @@ def render_results(model, *, today: date | None = None):
     elif (not model.get("accumulated_history") and period["fim"]
           and period["fim"] < model["as_of"]):
         st.warning(f"OPS disponível até {day(period['fim'])}; bases de referência em {day(model['as_of'])}. Verifique o período exportado.")
-    dates = {_source_day(meta) for meta in model["source_meta"].values()}
-    if len(dates) > 1:
-        st.warning("Relatório Geral e Endereço com datas diferentes. Considerada a referência mais antiga.")
     if model.get("source_meta", {}).get("relatorio_geral", {}).get("diagnostico_leitura"):
         st.warning(model["source_meta"]["relatorio_geral"]["diagnostico_leitura"])
     if len(period["intervalos"]) > 1 and not model.get("accumulated_history"):
