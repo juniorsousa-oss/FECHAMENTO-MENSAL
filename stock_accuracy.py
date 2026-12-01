@@ -132,6 +132,10 @@ def render() -> None:
     except Exception as exc:
         st.error("Não foi possível consultar o histórico de acurácia: " + str(exc))
         return
+    today_local = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    if today_local.isoformat()[:7] not in records:
+        from stock_accuracy_daily import render as render_daily
+        render_daily(today_local)
     if records:
         display = []
         for month, row in sorted(records.items(), reverse=True):

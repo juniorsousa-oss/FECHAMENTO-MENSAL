@@ -26,6 +26,7 @@ on:
       - 'kardex_conditions.py'
       - 'kardex_group_config.py'
       - 'stock_accuracy.py'
+      - 'stock_accuracy_daily.py'
       - 'movement_store.py'
       - 'kardex_history.py'
       - 'movement_analysis_ui.py'
@@ -65,9 +66,11 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
       - name: Compilar
-        run: python -m py_compile competence_calendar.py streamlit_app.py central_fechamento_data.py inventory_db.py report_parser.py cb_parser.py ui.py movements.py movement_store.py movement_analysis_ui.py issue_check.py issue_line_report.py lot_conference.py issue_check_ui.py issue_check_export.py ops_lot_source.py master_plan.py operational_status.py catalog_types.py kardex_history.py reports.py reports_ui.py manual_issue_candidates.py manual_issue_ui.py cb_balance_math.py closing_purchases.py kardex_adjustments.py kardex_conditions.py kardex_group_config.py stock_accuracy.py
+        run: python -m py_compile competence_calendar.py streamlit_app.py central_fechamento_data.py inventory_db.py report_parser.py cb_parser.py ui.py movements.py movement_store.py movement_analysis_ui.py issue_check.py issue_line_report.py lot_conference.py issue_check_ui.py issue_check_export.py ops_lot_source.py master_plan.py operational_status.py catalog_types.py kardex_history.py reports.py reports_ui.py manual_issue_candidates.py manual_issue_ui.py cb_balance_math.py closing_purchases.py kardex_adjustments.py kardex_conditions.py kardex_group_config.py stock_accuracy.py stock_accuracy_daily.py
       - name: Validar competência e fonte das pendências do painel
         run: python -m unittest discover -s tests -p 'test_closing_dashboard.py'
+      - name: Validar prévia diária da acurácia
+        run: python -m unittest discover -s tests -p 'test_kardex_daily_accuracy.py'
       - name: Validar fórmula das baixas e compras do KARDEX
         run: python -m unittest discover -s tests -p 'test_closing_purchases.py'
       - name: Validar análise de movimentações
