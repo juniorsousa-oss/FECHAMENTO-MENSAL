@@ -50,7 +50,10 @@ def _setta_data_editor(data, *args, **kwargs):
 
 
 from PIL import Image, ImageDraw, ImageFont
-from cb_balance_math import saldo_categoria as _sum_cb_category, numero_br as _decimal_number_br
+from cb_balance_math import (
+    CB_COUNT_COLUMNS, contagens_por_fonte,
+    saldo_categoria as _sum_cb_category, numero_br as _decimal_number_br,
+)
 from competence_calendar import default_analysis_month, latest_closed_month, selectable_months, snapshot_is_current
 from closing_dashboard import closing_status, read_quality_rows
 
@@ -3179,6 +3182,7 @@ def build_cb_reconciliation(
                 "Variação atual x fechamento": variacao_saldo,
                 "Saldo base ajuste": saldo_base_ajuste,
                 "Base usada": base_origem,
+                **contagens_por_fonte(item_counts),
                 "Físico": physical,
                 "Contagem assumida zero": False,
                 "Consumo informado": (
@@ -4738,6 +4742,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                             # reais. Isso permite classificação matemática correta no
                             # data_editor e evita ordenação lexicográfica de textos.
                             for col in [
+                                *CB_COUNT_COLUMNS,
                                 "Saldo fechamento",
                                 "Saldo atual",
                                 "Variação atual x fechamento",
@@ -4748,10 +4753,23 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                                 "Diferença R$",
                             ]:
                                 if col in shown_display.columns:
-                                    shown_display[col] = pd.to_numeric(
+                                    numeric = pd.to_numeric(
                                         shown_display[col],
                                         errors="coerce",
-                                    ).fillna(0.0)
+                                    )
+                                    shown_display[col] = numeric if col in CB_COUNT_COLUMNS else numeric.fillna(0.0)
+
+                            count_columns_config = {
+                                label: st.column_config.NumberColumn(
+                                    label, format="localized", help=help_text,
+                                )
+                                for label, help_text in zip(CB_COUNT_COLUMNS, (
+                                    "Contagem importada do e-mail de chapas e barramentos.",
+                                    "Contagem da planilha da produção de barramentos.",
+                                    "Contagem da planilha do almoxarifado. Se houver lançamento manual para o código, ele substitui a planilha.",
+                                ))
+                            }
+                            st.caption("Contagens na unidade do item. Em branco: sem registro na fonte. Zero: contagem registrada como zero.")
 
                             if st.toggle(
                                 "Gerenciar exclusões da análise",
@@ -4778,6 +4796,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                                             if col != "Remover"
                                         ],
                                         column_config={
+                                            **count_columns_config,
                                             "Remover": st.column_config.CheckboxColumn(
                                                 "Remover",
                                                 help=(
@@ -4867,6 +4886,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                                     use_container_width=True,
                                     hide_index=True,
                                     column_config={
+                                        **count_columns_config,
                                         "Diferença R$": st.column_config.NumberColumn(
                                             "Diferença R$", format="R$ %.2f",
                                         ),

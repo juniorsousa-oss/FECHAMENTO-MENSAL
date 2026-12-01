@@ -4,6 +4,7 @@ Somente dados sintéticos, sem modificar o Supabase ou o Protheus.
 """
 from __future__ import annotations
 
+import ast
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +13,8 @@ import unittest
 import pandas as pd
 from openpyxl import load_workbook
 
+from cb_balance_math import CB_COUNT_COLUMNS, contagens_por_fonte
+from cb_parser import normalize_code
 from cb_divergence_export import HEADERS, divergent_records, export_divergences
 
 
@@ -33,7 +36,7 @@ def _row(code="06000031", status="DIVERGÊNCIA", difference=-1.2, **overrides):
         "Custo unitário": 4.5,
         "Origem custo": "ANALÍTICO · VALOR / SALDO",
         "Consumo informado": None,
-        "Fontes físicas": "CHAPAS E-MAIL: 2412,910",
+        "Contagem · E-mail": 2412.91,
         "Tolerância automática": False,
         "Status": status,
     }
@@ -84,8 +87,12 @@ class DivergenceExportTests(unittest.TestCase):
             self.assertEqual(sheet["A6"].value, "00110158")
             self.assertEqual(sheet["A6"].number_format, "@")
             self.assertEqual(sheet["A7"].value, "06000031")
-            self.assertEqual(sheet["L6"].value, 23.155)
-            self.assertEqual(sheet["P7"].value, -5.4)
+            cell = lambda row, label: sheet.cell(row, HEADERS.index(label) + 1)
+            self.assertEqual(cell(6, "Diferença Qtd (físico - base)").value, 23.155)
+            self.assertEqual(cell(7, "Diferença R$").value, -5.4)
+            self.assertEqual(cell(7, "Contagem · E-mail").value, 2412.91)
+            self.assertEqual(cell(7, "Contagem · E-mail").data_type, "n")
+            self.assertIsNone(cell(7, "Contagem · Produção").value)
             self.assertIn("A5:", sheet.auto_filter.ref)
             self.assertEqual(sheet.freeze_panes, "C6")
             self.assertIn("NÃO É UMA CARGA PROTHEUS", sheet["A3"].value)
@@ -111,6 +118,38 @@ class DivergenceExportTests(unittest.TestCase):
         self.assertIsNone(rows[0]["Saldo atual"])
         self.assertIn("SALDO ATUAL NÃO DISPONÍVEL", rows[0]["Atenção no ERP"])
         self.assertTrue(rows[0]["Descrição"].startswith("'="))
+
+    def test_reconciliation_to_xlsx_keeps_zero_absence_and_manual_precedence(self):
+        path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "build_cb_reconciliation")
+        scope = dict(pd=pd, normalize_code=normalize_code,
+                     contagens_por_fonte=contagens_por_fonte, CB_SOURCE_LABELS={})
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), scope)
+        reconcile = scope["build_cb_reconciliation"]
+        code = "00110176"
+        catalog = [{"codigo": code, "status": "CONFIRMADO", "categoria": "BARRA_COBRE"}]
+        counts = [{"codigo": code, "fonte": source, "quantidade_fisica": quantity}
+                  for source, quantity in [("BARRAMENTOS_EXCEL", 0), ("BARRAMENTOS_EXCEL", 0),
+                                           ("INTERNO_EXCEL", 99), ("INTERNO_MANUAL", 6)]]
+        result = reconcile([{"codigo": code, "saldo": 10}], [], catalog, counts)
+        row = result.iloc[0]
+        self.assertEqual(list(CB_COUNT_COLUMNS), result.columns[10:13].tolist())
+        self.assertTrue(pd.isna(row["Contagem · E-mail"]))
+        self.assertEqual(row["Contagem · Produção"], 0)
+        self.assertEqual(row["Contagem · Almoxarifado"], 6)
+        self.assertEqual(row["Físico"], 6)
+        self.assertEqual(row["Diferença Qtd"], -4)
+        wb = load_workbook(BytesIO(export_divergences(result, date(2026, 11, 1))), data_only=True)
+        try:
+            cells = dict(zip(HEADERS, [c.value for c in wb.active[6]]))
+            self.assertIsNone(cells["Contagem · E-mail"])
+            self.assertEqual(cells["Contagem · Produção"], 0)
+            self.assertEqual(cells["Contagem · Almoxarifado"], 6)
+            self.assertEqual(cells["Quantidade física"], 6)
+        finally:
+            wb.close()
 
     def test_interface_uses_unfiltered_adjustment_snapshot(self):
         app = Path(__file__).resolve().parents[1].joinpath("streamlit_app.py").read_text(encoding="utf-8")

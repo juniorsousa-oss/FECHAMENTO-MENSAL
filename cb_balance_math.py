@@ -10,6 +10,25 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable, Mapping, Iterable, Any
 
 
+CB_COUNT_SOURCE_COLUMNS = {
+    "CHAPAS_EMAIL": "Contagem · E-mail",
+    "BARRAMENTOS_EXCEL": "Contagem · Produção",
+    "INTERNO_EXCEL": "Contagem · Almoxarifado",
+    "INTERNO_MANUAL": "Contagem · Almoxarifado",
+}
+CB_COUNT_COLUMNS = tuple(dict.fromkeys(CB_COUNT_SOURCE_COLUMNS.values()))
+
+
+def contagens_por_fonte(rows: Iterable[Mapping[str, Any]]) -> dict[str, float | None]:
+    """Distribui as parcelas já selecionadas, sem trocar ausência por zero."""
+    values: dict[str, float | None] = dict.fromkeys(CB_COUNT_COLUMNS)
+    for row in rows:
+        column = CB_COUNT_SOURCE_COLUMNS.get(str(row.get("fonte") or ""))
+        if column is not None:
+            values[column] = (values[column] or 0.0) + float(row.get("quantidade_fisica") or 0)
+    return values
+
+
 def saldo_categoria(
     rows: Iterable[Mapping[str, Any]],
     categoria: str,
