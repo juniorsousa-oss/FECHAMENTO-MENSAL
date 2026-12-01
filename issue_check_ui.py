@@ -55,6 +55,10 @@ LABELS = {"op": "OP", "codigo": "Produto", "descricao": "Descrição", "lotes": 
           "tipo_movimento": "Tipo movimento",
           "saldo": "Saldo no lote conferido",
           "saldo_g9_prod": "Saldo G9-PROD", "outros_enderecos": "Outros endereços", "sem_saldo": "Sem cobertura de saldo ou baixa",
+          "empenho_g9_prod": "Empenho G9-PROD",
+          "disponivel_g9_prod": "Disponível antes da linha",
+          "alocado_g9_prod": "Coberto em produção", "restante_g9_prod": "Saldo após a linha",
+          "falta_g9_prod": "Falta em produção",
           "em_g9_prod": "Pendente com saldo G9-PROD", "status": "Resultado",
           "resultado_lote": "Resultado",
           "historico_incompleto": "Histórico incompleto", "saldo_compartilhado": "Saldo compartilhado",
@@ -73,7 +77,8 @@ LABELS = {"op": "OP", "codigo": "Produto", "descricao": "Descrição", "lotes": 
           "ae_original": "AE original", "natureza": "Natureza", "arquivo_origem": "Arquivo de origem"}
 QUANTITIES = {"necessaria", "atendida", "separada", "conferida", "baixada", "saida_bruta", "devolvida", "pendente", "saldo",
               "saldo_g9_prod", "sem_saldo", "em_g9_prod", "baixa_outros_lotes", "baixa_sem_lote", "excesso", "pendente_lotes", "empenho", "pendente_minima", "pendente_maxima",
-              "demanda_compartilhada_minima", "demanda_compartilhada_maxima", "pendencia_mes", "qtd_entrada", "qtd_saida"}
+              "empenho_g9_prod", "disponivel_g9_prod", "alocado_g9_prod",
+              "restante_g9_prod", "falta_g9_prod", "demanda_compartilhada_minima", "demanda_compartilhada_maxima", "pendencia_mes", "qtd_entrada", "qtd_saida"}
 
 
 def quantity(value) -> str:
@@ -495,8 +500,17 @@ def _source(key: str, version: int, updated_at: str):
     if payload["normalized"]:
         frame = central.normalized_frame(payload["pack"], sheet_contains="Geral" if key == "relatorio_geral" else None)
         try:
-            rows = check.parse_general(frame) if key == "relatorio_geral" else check.parse_stock(frame)
+            rows = check.parse_general(frame) if key == "relatorio_geral" else check.parse_stock(frame, require_commitment=True)
         except ValueError as exc:
+            if key == "endereco" and "campos ausentes: empenho" in str(exc):
+                raw, raw_meta = central.download_source(key)
+                raw_version = raw_meta.get("source_version", raw_meta.get("version"))
+                if raw_version is None or int(raw_version) != version:
+                    raise RuntimeError("O Endereço bruto e o normalizado possuem versões diferentes.") from exc
+                rows = check.parse_raw(raw, key, require_commitment=True)
+                diagnostic = "Endereço normalizado sem Empenho: usado o arquivo original da mesma versão."
+                return rows, {**{k: v for k, v in meta.items() if k not in ("signed_url", "url")},
+                              "diagnostico_leitura": diagnostic}
             # Normalização pode ter sido publicada sem a coluna Batch/Lote.
             # Antes de bloquear, confira o Excel ORIGINAL DA MESMA VERSÃO.
             # Só utilizamos o bruto quando ele próprio conserva o lote exato.
@@ -526,7 +540,7 @@ def _source(key: str, version: int, updated_at: str):
                 "A Central deve corrigir a normalização."
             )
     else:
-        rows = check.parse_raw(payload["raw"], key)
+        rows = check.parse_raw(payload["raw"], key, require_commitment=(key == "endereco"))
     public_meta = {k: v for k, v in meta.items() if k not in ("signed_url", "url")}
     if diagnostic:
         public_meta["diagnostico_leitura"] = diagnostic
@@ -968,8 +982,13 @@ def _details(model, item):
         st.warning("Baixa identificada em outro lote: " + str(item["lotes_baixados_divergentes"]))
     if item.get("baixa_sem_lote") and not item.get("lote"):
         st.warning("Existem baixas sem lote informado; não foram atribuídas aos lotes conferidos.")
-    if item["saldo_compartilhado"]:
-        st.info("O saldo deste produto e lote também é consultado por outras OPs. A conferência não reserva nem distribui esse saldo automaticamente.")
+    if item.get("alocado_g9_prod") is not None:
+        st.caption(
+            f"G9-PROD: {quantity(item.get('disponivel_g9_prod'))} antes · "
+            f"{quantity(item['alocado_g9_prod'])} cobre esta linha · "
+            f"{quantity(item.get('restante_g9_prod'))} depois · "
+            f"{quantity(item.get('falta_g9_prod'))} faltante em produção."
+        )
     source_tab, stock_tab, ops_tab = st.tabs(["CONFERÊNCIA MES", "LOTES E ENDEREÇOS", "BAIXAS RELATÓRIO OPS"])
     with source_tab:
         item_source = item.get("item_id_produto") or item["item_id"]
@@ -1000,8 +1019,16 @@ def _details(model, item):
         _table(lots_view, ["lote", "conferida", "baixada",
                            "falta_no_lote", "excesso_no_lote",
                            "saldo", "saldo_g9_prod", "ops_com_demanda"])
-        allowed_lots = {r["lote"] for r in model["general"] if r["item_id"] == item["item_id"]}
-        addresses = pd.DataFrame([r for r in model["stock"] if r["codigo"] == item["codigo"] and r["lote"] in allowed_lots])
+        allowed_lots = {
+            ops_lot_source.lot(r["lote"]) for r in model["general"]
+            if r["item_id"] == lot_source
+            and ("lote" not in item or ops_lot_source.lot(r["lote"]) == selected_lot)
+        }
+        allowed_lots.discard("")
+        addresses = pd.DataFrame([
+            r for r in model["stock"]
+            if r["codigo"] == item["codigo"] and ops_lot_source.lot(r["lote"]) in allowed_lots
+        ])
         if item.get("outros_enderecos"):
             st.caption("Endereços alternativos ordenados pela cobertura da quantidade faltante no G9-PROD. Não são reservas de estoque.")
             st.info(item["outros_enderecos"])
@@ -1122,7 +1149,8 @@ def _ops(model, view, token):
                         selection = _table(
                             group, ["codigo", "descricao", "lotes", "necessaria", "separada",
                                     "conferida", "baixada", "pendente", "saldo", "saldo_g9_prod",
-                                    "outros_enderecos",
+                                    "empenho_g9_prod", "disponivel_g9_prod", "alocado_g9_prod",
+                                    "restante_g9_prod", "falta_g9_prod", "outros_enderecos",
                                     "resultado_lote" if "resultado_lote" in group.columns else "status"],
                             key=f"fm_issue_material_row_{number}_{token}_{mode}",
                             selectable=True,
@@ -1296,7 +1324,7 @@ def render_results(model, *, today: date | None = None):
                 with warehouse_col:
                     warehouse_draft = st.selectbox(
                         "Armazém (endereço)", warehouses, key="fm_issue_warehouse",
-                        help="Considera saldo no endereço; o OPS não informa armazém.",
+                        help="Filtra a exibição pelo endereço, sem redistribuir o saldo já calculado. O OPS não informa armazém.",
                     )
                 with status_col:
                     statuses = ["Todos os status"] + [
@@ -1353,6 +1381,7 @@ def render_results(model, *, today: date | None = None):
         st.session_state["_fm_issue_result_view"] = (token, model, view)
     else:
         view = memo[2]
+    st.caption("Produção: saldo físico menos empenho. As pendências confirmadas usam o saldo na ordem do Relatório Geral, antes dos filtros.")
     if warehouse != warehouses[0]:
         st.caption(f"{warehouse} · OPs com saldo no ENDEREÇO. Cada OP mantém todos os materiais e baixas.")
     alerts = view.loc[view["divergente"]]

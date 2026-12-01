@@ -13,13 +13,14 @@ import json
 
 import pandas as pd
 
+import issue_availability as availability
 import movements as mv
 import ops_lot_source as ops_source
 import operational_status as status
 
 ZERO = Decimal("0")
 EPS = Decimal("0.000001")
-VERSION = "2026-11-30.4-LOTES-OPS-CONSUMO"
+VERSION = "2026-12-01.1-SALDO-LIQUIDO-SEQUENCIAL"
 
 LOT_SWAP_OK = "TROCA DE LOTE · TOTAL ATENDIDO"
 LOT_SWAP_CONFIRMED = "TROCA DE LOTE · CONFERIDO BAIXADO"
@@ -286,6 +287,7 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
               for r in original.to_dict("records")}
     by_key = {}
     key_order = []
+    confirmed_rows = []
     for source in general:
         op = str(source.get("op") or "")
         code = str(source.get("codigo") or "")
@@ -303,7 +305,10 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
         info["necessaria"] += _valid_qty(source.get("necessaria"))
         info["separada"] += _valid_qty(source.get("atendida"))
         if _confirmed(source):
-            info["conferida"] += _valid_qty(source.get("atendida"))
+            qty = _valid_qty(source.get("atendida"))
+            info["conferida"] += qty
+            if lot and qty > EPS:
+                confirmed_rows.append((key, qty))
 
     stock_lots = {
         (str(r.get("op") or ""), str(r.get("codigo") or ""),
@@ -341,7 +346,8 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
     for (op, code, lot), qty in by_issued.items():
         issued_index[(op, code)][lot] = qty
 
-    view_rows = []
+    contexts = []
+    requests = {}
     for product, keys in grouped.items():
         op, code = product
         main = parent.get(product, {})
@@ -434,106 +440,141 @@ def build(model: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
                 None if not known or (ambiguity and shortage > EPS)
                 else real_pending.get(key, ZERO)
             )
-            canonical, detail, divergent = _lot_status(
-                material=main,
-                required=info["necessaria"],
-                separated=info["separada"], confirmed=info["conferida"],
-                issued=qty_issued, missing=pending,
-                gross_missing=shortage, gross_excess=excess,
-                wrong_lots=note, ambiguity=bool(ambiguity and shortage > EPS),
-                saldo_prod=_valid_qty(stock.get("saldo_g9_prod")),
-                saldo=_valid_qty(stock.get("saldo")),
-            )
-            outcome = _result_category(
-                canonical, detail, gross_missing=shortage,
-                gross_excess=excess, wrong_lots=note,
-                ambiguity=bool(ambiguity and shortage > EPS),
-            )
-            lot_difference = outcome in LOT_RESULT_CATEGORIES or (
-                ambiguity and shortage > EPS
-            )
-            if lot_difference and remaining_demand is not None:
+            contexts.append((
+                key, main, info, stock, qty_issued, shortage, excess, note, pending,
+                ambiguity, ops_only, has_cross_lot, remaining_demand, confirmed_issued,
+                total_excess, reviewed_duplicate, quantity_met, issued_total,
+                required_total, confirmed_total, pending_total,
+            ))
+            if (lot and pending is not None and pending > EPS and not ops_only
+                    and str(main.get("tipo_material") or "").strip().upper() != "II"):
+                requests[key] = pending
+
+    prod_balances, other_addresses = availability.balances(model.get("stock") or ())
+    allocations = availability.allocate(prod_balances, confirmed_rows, requests)
+    view_rows = []
+    for (
+        key, main, info, stock, qty_issued, shortage, excess, note, pending,
+        ambiguity, ops_only, has_cross_lot, remaining_demand, confirmed_issued,
+        total_excess, reviewed_duplicate, quantity_met, issued_total,
+        required_total, confirmed_total, pending_total,
+    ) in contexts:
+        op, code, lot = key
+        balance = prod_balances.get((code, lot), availability.ProductionBalance())
+        allocation = allocations.get(key)
+        reserved = allocation.reserved if allocation else ZERO
+        uncovered = _positive(pending - reserved) if allocation and pending is not None else None
+        alternatives = list(other_addresses.get((code, lot), ())) if uncovered else []
+        alternatives.sort(key=lambda row: (
+            row["saldo"] + EPS < uncovered, abs(row["saldo"] - uncovered),
+            -row["saldo"], row["armazem"], row["endereco"],
+        ))
+        canonical, detail, divergent = _lot_status(
+            material=main,
+            required=info["necessaria"],
+            separated=info["separada"], confirmed=info["conferida"],
+            issued=qty_issued, missing=pending,
+            gross_missing=shortage, gross_excess=excess,
+            wrong_lots=note, ambiguity=bool(ambiguity and shortage > EPS),
+            saldo_prod=reserved,
+            saldo=sum((row["saldo"] for row in alternatives), ZERO),
+        )
+        outcome = _result_category(
+            canonical, detail, gross_missing=shortage,
+            gross_excess=excess, wrong_lots=note,
+            ambiguity=bool(ambiguity and shortage > EPS),
+        )
+        lot_difference = outcome in LOT_RESULT_CATEGORIES or (
+            ambiguity and shortage > EPS
+        )
+        if lot_difference and remaining_demand is not None:
+            divergent = remaining_demand > EPS
+        if known and str(main.get("tipo_material") or "").strip().upper() != "II":
+            if qty_issued < -EPS:
+                canonical = outcome = NET_RETURN
+                detail = f"{NET_RETURN}: {qty_issued}."
+                divergent = True
+                lot_difference = False
+            elif total_excess and excess > EPS:
+                canonical = status.BAIXA_ACIMA_NECESSIDADE
+                outcome = TOTAL_EXCESS
+                detail = (f"{TOTAL_EXCESS}: {issued_total} baixado para "
+                          f"{required_total} necessário na OP/produto. {detail}")
+                divergent = True
+                lot_difference = False
+                if reviewed_duplicate:
+                    canonical = outcome = CONFIRMED_DUPLICATE
+                    detail = (f"{CONFIRMED_DUPLICATE}: {issued_total} baixado para "
+                              f"{required_total} necessário na OP/produto. "
+                              "Quantidades originais mantidas; não gera nova baixa.")
+                    divergent = False
+            elif has_cross_lot and confirmed_issued:
+                outcome = LOT_SWAP_CONFIRMED
+                detail = (f"{outcome}: {issued_total} baixado para {confirmed_total} conferido. "
+                          f"Demanda ainda não atendida na OP/produto: {remaining_demand}. {detail}")
+                divergent = False
+                lot_difference = True
+            elif has_cross_lot and quantity_met:
+                if lot and qty_issued > info["conferida"] + EPS and abs(
+                    qty_issued - info["necessaria"]
+                ) <= EPS:
+                    outcome = CONFERENCE_NOTE
+                    detail = f"Conferido: {info['conferida']}; baixado: {qty_issued}."
+                else:
+                    outcome = LOT_SWAP_OK
+                detail = (f"{outcome}: total líquido de {issued_total} "
+                          f"para {required_total} necessário. {detail}")
+                divergent = False
+                lot_difference = True
+            elif ops_only or (not lot and qty_issued > EPS):
+                # Só os lotes efetivamente movimentados, sem inventar
+                # necessidade, conferência ou pendência nas linhas OPS.
+                outcome = OPS_ONLY if lot else OPS_WITHOUT_LOT
+                detail = f"{outcome}: {qty_issued}."
                 divergent = remaining_demand > EPS
-            if known and str(main.get("tipo_material") or "").strip().upper() != "II":
-                if qty_issued < -EPS:
-                    canonical = outcome = NET_RETURN
-                    detail = f"{NET_RETURN}: {qty_issued}."
-                    divergent = True
-                    lot_difference = False
-                elif total_excess and excess > EPS:
-                    canonical = status.BAIXA_ACIMA_NECESSIDADE
-                    outcome = TOTAL_EXCESS
-                    detail = (f"{TOTAL_EXCESS}: {issued_total} baixado para "
-                              f"{required_total} necessário na OP/produto. {detail}")
-                    divergent = True
-                    lot_difference = False
-                    if reviewed_duplicate:
-                        canonical = outcome = CONFIRMED_DUPLICATE
-                        detail = (f"{CONFIRMED_DUPLICATE}: {issued_total} baixado para "
-                                  f"{required_total} necessário na OP/produto. "
-                                  "Quantidades originais mantidas; não gera nova baixa.")
-                        divergent = False
-                elif has_cross_lot and confirmed_issued:
-                    outcome = LOT_SWAP_CONFIRMED
-                    detail = (f"{outcome}: {issued_total} baixado para {confirmed_total} conferido. "
-                              f"Demanda ainda não atendida na OP/produto: {remaining_demand}. {detail}")
-                    divergent = False
-                    lot_difference = True
-                elif has_cross_lot and quantity_met:
-                    if lot and qty_issued > info["conferida"] + EPS and abs(
-                        qty_issued - info["necessaria"]
-                    ) <= EPS:
-                        outcome = CONFERENCE_NOTE
-                        detail = f"Conferido: {info['conferida']}; baixado: {qty_issued}."
-                    else:
-                        outcome = LOT_SWAP_OK
-                    detail = (f"{outcome}: total líquido de {issued_total} "
-                              f"para {required_total} necessário. {detail}")
-                    divergent = False
-                    lot_difference = True
-                elif ops_only or (not lot and qty_issued > EPS):
-                    # Só os lotes efetivamente movimentados, sem inventar
-                    # necessidade, conferência ou pendência nas linhas OPS.
-                    outcome = OPS_ONLY if lot else OPS_WITHOUT_LOT
-                    detail = f"{outcome}: {qty_issued}."
-                    divergent = remaining_demand > EPS
-                    lot_difference = True
-            informative_lot_difference = lot_difference and not divergent
-            row = dict(main)
-            row.update({
-                "op": op, "codigo": code, "lote": lot, "lotes": lot,
-                "descricao": info.get("descricao") or main.get("descricao") or "",
-                "necessaria": info["necessaria"],
-                "separada": info["separada"],
-                "conferida": info["conferida"],
-                "baixada": qty_issued,
-                "pendente": pending,
-                "saldo": _valid_qty(stock.get("saldo")),
-                "saldo_g9_prod": _valid_qty(stock.get("saldo_g9_prod")),
-                "outros_enderecos": " | ".join(
-                    str(entry.get("armazem") or "") + "/" +
-                    str(entry.get("endereco") or "") + " · lote " +
-                    str(entry.get("lote") or "") + ": " +
-                    str(entry.get("saldo") or "")
-                    for entry in main.get("enderecos_alternativos") or []
-                    if _lot(entry.get("lote")) == lot
-                ),
-                "status": canonical,
-                "resultado_lote": outcome,
-                "detalhe_resultado_lote": detail,
-                "divergente": divergent,
-                "falta_bruta_lote": shortage if known else None,
-                "excesso_lote": excess if known else None,
-                "pendente_total_produto": pending_total,
-                "pendente_demanda_produto": remaining_demand,
-                "divergencia_lote_informativa": informative_lot_difference,
-                "pendencia_indeterminada": ambiguity and shortage > EPS,
-                "lote_somente_ops": ops_only,
-                "item_id": f"{op}:{code}:{lot}",
-                "item_id_produto": main.get("item_id"),
-                "alertas": [outcome] if divergent else [],
-            })
-            view_rows.append(row)
+                lot_difference = True
+        if allocation and pending is not None and EPS < reserved < pending - EPS:
+            detail += f" · G9-PROD cobre {reserved}; faltam {uncovered} na produção."
+        informative_lot_difference = lot_difference and not divergent
+        row = dict(main)
+        row.update({
+            "op": op, "codigo": code, "lote": lot, "lotes": lot,
+            "descricao": info.get("descricao") or main.get("descricao") or "",
+            "necessaria": info["necessaria"],
+            "separada": info["separada"],
+            "conferida": info["conferida"],
+            "baixada": qty_issued,
+            "pendente": pending,
+            "saldo": _valid_qty(stock.get("saldo")),
+            "saldo_g9_prod": balance.physical if lot else None,
+            "empenho_g9_prod": balance.committed if lot else None,
+            "disponivel_g9_prod": allocation.before if allocation else None,
+            "alocado_g9_prod": allocation.reserved if allocation else None,
+            "restante_g9_prod": allocation.after if allocation else None,
+            "falta_g9_prod": uncovered,
+            "outros_enderecos": " | ".join(
+                str(entry.get("armazem") or "") + "/" +
+                str(entry.get("endereco") or "") + " · lote " +
+                str(entry.get("lote") or "") + ": " +
+                str(entry.get("saldo") or "")
+                for entry in alternatives
+            ),
+            "status": canonical,
+            "resultado_lote": outcome,
+            "detalhe_resultado_lote": detail,
+            "divergente": divergent,
+            "falta_bruta_lote": shortage if known else None,
+            "excesso_lote": excess if known else None,
+            "pendente_total_produto": pending_total,
+            "pendente_demanda_produto": remaining_demand,
+            "divergencia_lote_informativa": informative_lot_difference,
+            "pendencia_indeterminada": ambiguity and shortage > EPS,
+            "lote_somente_ops": ops_only,
+            "item_id": f"{op}:{code}:{lot}",
+            "item_id_produto": main.get("item_id"),
+            "alertas": [outcome] if divergent else [],
+        })
+        view_rows.append(row)
 
     lot_frame = pd.DataFrame(view_rows)
     headers_frame = headers.copy()

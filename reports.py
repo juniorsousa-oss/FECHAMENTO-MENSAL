@@ -23,7 +23,7 @@ MONEY_FORMAT = '#,##0.00;[Red](#,##0.00)'
 # separador decimal isolado que o formato #,##0.###### gerava no pt-BR.
 QUANTITY_FORMAT = "General"
 QUANTITY_INTEGER_FORMAT = "General"
-EXPORT_SCHEMA_VERSION = "2026-11-30.2-BAIXAS-R17"
+EXPORT_SCHEMA_VERSION = "2026-12-01.1-BAIXAS-SALDO-LIQUIDO"
 PERCENT_FORMAT = '0.00%;[Red](0.00%)'
 
 # Formato homologado: cabeçalho da OP repetido e, à direita, a mesma
@@ -57,12 +57,19 @@ ISSUE_ITEM_FIELDS = [
     ("Saldo no lote conferido", "saldo"),
     ("Saldo G9-PROD", "saldo_g9_prod"),
     ("Outros endereços", "outros_enderecos"),
+    ("Empenho G9-PROD", "empenho_g9_prod"),
+    ("Disponível antes da linha", "disponivel_g9_prod"),
+    ("Coberto em produção", "alocado_g9_prod"),
+    ("Saldo após a linha", "restante_g9_prod"),
+    ("Falta em produção", "falta_g9_prod"),
     ("Resultado", "status"),
 ]
 OP_COLUMNS = [name for name, _ in OP_FIELDS + ISSUE_ITEM_FIELDS]
 ISSUE_QUANTITY_NAMES = {
     "Qtd necessária", "Qtd separada", "Qtd conferida", "Qtd baixada",
     "Qtd pendente baixa", "Saldo no lote conferido", "Saldo G9-PROD",
+    "Empenho G9-PROD", "Disponível antes da linha", "Coberto em produção",
+    "Saldo após a linha", "Falta em produção",
 }
 ISSUE_COUNT_NAMES = {
     "Produtos totais", "Produtos separados", "Produtos conferidos",
@@ -610,6 +617,9 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
             ("Vermelho · Resultado", "Alerta ativo na conferência"),
             ("Âmbar · Resultado", "Observação: troca de lote, duplicidade confirmada ou etapa em acompanhamento"),
             ("Contagem dos produtos", "Cada lote do produto na OP é uma linha distinta"),
+            ("Disponibilidade G9-PROD",
+             "Saldo físico menos empenho. A pendência confirmada consome o saldo na ordem "
+             "das linhas do Relatório Geral, antes dos filtros. Não movimenta estoque."),
         ])
         write_trace_sheet(wb.workbook, labels)
     return wb.save()
