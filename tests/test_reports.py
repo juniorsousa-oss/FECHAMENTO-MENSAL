@@ -58,7 +58,7 @@ class ReportsTests(unittest.TestCase):
         self.assertEqual(reports.issue_rows(model, start, end)[0][0], "26000101001")
         old = reports.issue_rows(model, start, end, include_activity=True)
         self.assertEqual({r[0] for r in old}, {"25027101001", "26000101001"})
-        self.assertEqual(len(reports.OP_COLUMNS), 25)
+        self.assertEqual(len(reports.OP_COLUMNS), 30)
         self.assertEqual(reports.OP_COLUMNS[:12], [
             "OP", "Produtos totais", "Produtos separados",
             "Produtos conferidos", "Produtos baixados", "Produtos com alerta",
@@ -70,7 +70,8 @@ class ReportsTests(unittest.TestCase):
             "Qtd separada", "Qtd conferida", "Qtd baixada",
             "Qtd pendente baixa", "Valor previsto da baixa (R$)",
             "Saldo no lote conferido", "Saldo G9-PROD",
-            "Outros endereços", "Resultado",
+            "Outros endereços", "Empenho G9-PROD", "Disponível antes da linha",
+            "Coberto em produção", "Saldo após a linha", "Falta em produção", "Resultado",
         ])
         self.assertNotIn("Separações inferidas da conferência", reports.OP_COLUMNS)
         self.assertIn("Valor previsto da baixa (R$)", reports.OP_COLUMNS)
@@ -128,7 +129,7 @@ class ReportsTests(unittest.TestCase):
             rows = list(wb.active.values)
             self.assertEqual(len(rows), 7)
             self.assertEqual({r[0] for r in rows[4:]}, only_billing)
-            self.assertEqual(len(rows[3]), 25)
+            self.assertEqual(len(rows[3]), 30)
         finally:
             wb.close()
         with_activity = reports.selection_diagnostics(
@@ -196,7 +197,7 @@ class ReportsTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         self.assertFalse(records[0][1])
         self.assertTrue(records[1][1])
-        self.assertEqual(len(records[0][0]), 25)
+        self.assertEqual(len(records[0][0]), 30)
         self.assertIsNone(records[0][0][20])
         self.assertEqual(records[1][0][20], 43.52)
         self.assertEqual(records[1][0][19], 2)
@@ -210,7 +211,7 @@ class ReportsTests(unittest.TestCase):
         try:
             self.assertEqual(excel.sheetnames, ["Conferência de Baixas"])
             ws = excel.active
-            self.assertEqual(ws.max_column, 25)
+            self.assertEqual(ws.max_column, 30)
             self.assertEqual(ws.max_row, 6)
             self.assertEqual([c.value for c in ws[4]], reports.OP_COLUMNS)
             # O Excel representa string vazia como célula vazia (None).
@@ -220,16 +221,16 @@ class ReportsTests(unittest.TestCase):
             self.assertEqual([c.value for c in ws[6]], [
                 None if value == "" else value for value in records[1][0]
             ])
-            self.assertIsNone(ws["Y5"].fill.patternType)
-            self.assertEqual(ws["Y6"].fill.patternType, "solid")
-            self.assertTrue(ws["Y6"].fill.fgColor.rgb.endswith("FDE8E8"))
+            self.assertIsNone(ws["AD5"].fill.patternType)
+            self.assertEqual(ws["AD6"].fill.patternType, "solid")
+            self.assertTrue(ws["AD6"].fill.fgColor.rgb.endswith("FDE8E8"))
             self.assertEqual(ws["U6"].value, 43.52)
             self.assertIn("0.00", ws["U6"].number_format)
             self.assertIsNone(ws["U5"].value)
             self.assertEqual(ws["M5"].number_format, "General")
             self.assertEqual(ws["T6"].number_format, "General")
             self.assertEqual(ws.freeze_panes, "B5")
-            self.assertEqual(ws.auto_filter.ref, "A4:Y6")
+            self.assertEqual(ws.auto_filter.ref, "A4:AD6")
         finally:
             excel.close()
 
@@ -345,7 +346,7 @@ class ReportsTests(unittest.TestCase):
         row = reports.issue_rows(
             model, date(2026, 10, 1), date(2026, 10, 31)
         )[0]
-        self.assertEqual(len(row), 25)
+        self.assertEqual(len(row), 30)
         self.assertEqual(row[20], 87.50)
         wb = load_workbook(
             BytesIO(reports.export_issues(
@@ -355,10 +356,10 @@ class ReportsTests(unittest.TestCase):
         )
         try:
             ws = wb.active
-            self.assertEqual(ws.max_column, 25)
+            self.assertEqual(ws.max_column, 30)
             self.assertEqual(ws["U5"].value, 87.50)
-            self.assertEqual(ws["Y5"].fill.patternType, "solid")
-            self.assertTrue(ws["Y5"].fill.fgColor.rgb.endswith("FFF3D6"))
+            self.assertEqual(ws["AD5"].fill.patternType, "solid")
+            self.assertTrue(ws["AD5"].fill.fgColor.rgb.endswith("FFF3D6"))
             self.assertIn("0.00", ws["U5"].number_format)
         finally:
             wb.close()

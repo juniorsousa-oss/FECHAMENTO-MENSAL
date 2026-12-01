@@ -155,8 +155,9 @@ def parse_general(frame: pd.DataFrame) -> list[dict]:
     return rows
 
 
-def parse_stock(frame: pd.DataFrame) -> list[dict]:
-    rows = _table(frame, STOCK_FIELDS, STOCK_REQUIRED)
+def parse_stock(frame: pd.DataFrame, *, require_commitment: bool = False) -> list[dict]:
+    required = STOCK_REQUIRED | {"empenho"} if require_commitment else STOCK_REQUIRED
+    rows = _table(frame, STOCK_FIELDS, required)
     for row in rows:
         row["codigo"] = mv.identifier(row["codigo"], 8)
         for key in ("lote", "armazem", "endereco"):
@@ -167,13 +168,13 @@ def parse_stock(frame: pd.DataFrame) -> list[dict]:
         if not text(row.get("saldo")):
             raise ValueError(f"Saldo ausente na linha {row['linha_origem']} de Endereço.")
         row["saldo"] = mv.decimal(row["saldo"])
-        row["empenho"] = mv.decimal(row.get("empenho"))
+        row["empenho"] = mv.decimal(text(row.get("empenho")))
     if not rows:
         raise ValueError("Relatório de Endereço sem registros de estoque.")
     return rows
 
 
-def parse_raw(raw: bytes, kind: str) -> list[dict]:
+def parse_raw(raw: bytes, kind: str, *, require_commitment: bool = False) -> list[dict]:
     """Legacy Excel fallback, with the same parser used for normalized source rows."""
     sheets = defaultdict(list)
     row_numbers = defaultdict(list)
@@ -184,7 +185,11 @@ def parse_raw(raw: bytes, kind: str) -> list[dict]:
             values[_column_index(col)] = value
         sheets[name].append(values)
         row_numbers[name].append(number)
-    parser = parse_general if kind == "relatorio_geral" else parse_stock
+    def parser(frame):
+        if kind == "relatorio_geral":
+            return parse_general(frame)
+        return parse_stock(frame, require_commitment=require_commitment)
+
     errors = []
     for name, rows in sheets.items():
         frame = pd.DataFrame(rows)

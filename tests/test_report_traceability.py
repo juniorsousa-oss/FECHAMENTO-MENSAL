@@ -33,11 +33,11 @@ class ReportTraceabilityTests(unittest.TestCase):
         self.assertNotIn("Versão:", recorded["Fonte 10/2026 · saldo inicial"])
         self.assertIn("Atualização registrada", recorded["Fonte 10/2026 · saldo inicial"])
 
-    def test_issues_keep_25_data_columns(self):
+    def test_issues_keep_30_data_columns(self):
         trace = [("Fonte OPS", "Identificador: a"), ("Período solicitado", "11/2026")]
         out = workbook(reports.export_issues({"ops": pd.DataFrame(), "items": pd.DataFrame()}, trace=trace))
         self.assertEqual(out.sheetnames, ["Conferência de Baixas", reports.TRACE_SHEET])
-        self.assertEqual(out["Conferência de Baixas"].max_column, 25)
+        self.assertEqual(out["Conferência de Baixas"].max_column, 30)
         self.assertIn(("Fonte OPS", "Identificador: a"), list(out[reports.TRACE_SHEET].values))
 
     def test_kardex_trace_contains_only_covered_exported_sources(self):
