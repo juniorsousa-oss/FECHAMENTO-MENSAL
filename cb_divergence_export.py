@@ -13,24 +13,27 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
+from cb_balance_math import CB_COUNT_COLUMNS
 import setta_excel as brand
 
 HEADERS = [
     "Código", "Descrição", "Categoria", "U.M.", "Armazém(ns)",
     "Saldo fechamento", "Saldo atual", "Variação atual x fechamento",
-    "Saldo base ajuste", "Base usada", "Quantidade física",
+    "Saldo base ajuste", "Base usada", *CB_COUNT_COLUMNS, "Quantidade física",
     "Diferença Qtd (físico - base)", "Ação indicativa",
     "Custo unitário (R$)", "Origem custo", "Diferença R$",
-    "Consumo informado", "Fontes da contagem", "Status",
+    "Consumo informado", "Status",
     "Atenção no ERP", "Tratativa / Observações",
 ]
 NUMERIC_FIELDS = {
+    *CB_COUNT_COLUMNS,
     "Saldo fechamento", "Saldo atual", "Variação atual x fechamento",
     "Saldo base ajuste", "Quantidade física",
     "Diferença Qtd (físico - base)", "Consumo informado",
 }
 MONEY_FIELDS = {"Custo unitário (R$)", "Diferença R$"}
 FIELD_MAP = {
+    **{label: label for label in CB_COUNT_COLUMNS},
     "Código": "Código",
     "Descrição": "Descrição",
     "Categoria": "Categoria",
@@ -47,7 +50,6 @@ FIELD_MAP = {
     "Origem custo": "Origem custo",
     "Diferença R$": "Diferença R$",
     "Consumo informado": "Consumo informado",
-    "Fontes da contagem": "Fontes físicas",
     "Status": "Status",
 }
 
@@ -150,7 +152,7 @@ def export_divergences(reconciliation: pd.DataFrame, competencia: date) -> bytes
             "Diferença = físico − menor saldo entre fechamento e atual. "
             "Validar saldo vigente, armazém e TES antes de lançar qualquer ajuste.", "attention", 30),
         (4, f"{len(rows)} material(is) divergente(s). Redução: físico menor que base; "
-            "acréscimo: físico maior que base. Itens tolerados ou removidos não são exportados.", "body", 22),
+            "acréscimo: físico maior que base. Contagem em branco indica fonte sem registro; zero indica contagem registrada. Itens tolerados ou removidos não são exportados.", "body", 22),
     ):
         ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=len(HEADERS))
         brand.apply(ws.cell(n, 1, message), kind, multiline=True)
@@ -161,7 +163,7 @@ def export_divergences(reconciliation: pd.DataFrame, competencia: date) -> bytes
         cell = ws.cell(header_row, index, label)
         brand.apply(cell, "header", horizontal="center")
         letter = get_column_letter(index)
-        if label in {"Descrição", "Fontes da contagem", "Atenção no ERP", "Tratativa / Observações"}:
+        if label in {"Descrição", "Atenção no ERP", "Tratativa / Observações"}:
             ws.column_dimensions[letter].width = 42
         elif label in {"Código", "U.M.", "Base usada"}:
             ws.column_dimensions[letter].width = 16
@@ -186,7 +188,7 @@ def export_divergences(reconciliation: pd.DataFrame, competencia: date) -> bytes
                 cell.number_format = '"R$ " #,##0.00;[Red]("R$ " #,##0.00)'
             kind = ("warning" if label == "Ação indicativa" and value == "REDUÇÃO DE SALDO"
                     else "attention" if label == "Atenção no ERP" and value else "body")
-            multiline = label in {"Descrição", "Fontes da contagem", "Atenção no ERP", "Tratativa / Observações"}
+            multiline = label in {"Descrição", "Atenção no ERP", "Tratativa / Observações"}
             brand.apply(cell, kind, shade=brand.ZEBRA if rindex % 2 else brand.WHITE,
                         horizontal="right" if isinstance(value, (int, float)) else "left",
                         multiline=multiline, padding=2 if multiline else 1)
