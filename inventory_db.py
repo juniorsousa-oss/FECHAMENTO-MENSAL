@@ -218,6 +218,32 @@ def list_inventory_imports() -> list[dict]:
     return response.json() or []
 
 
+
+def list_manual_closing_records() -> dict:
+    from closing_dashboard import CLOSING_KEY_PREFIX
+
+    response = requests.get(
+        f"{supabase_url()}/rest/v1/fm_configuracoes",
+        headers=_headers(),
+        params={"select": "chave,valor", "chave": f"like.{CLOSING_KEY_PREFIX}*"},
+        timeout=20,
+    )
+    _raise(response)
+    return {
+        row["chave"][len(CLOSING_KEY_PREFIX):]: row["valor"]
+        for row in (response.json() or [])
+        if str(row.get("chave") or "").startswith(CLOSING_KEY_PREFIX)
+    }
+
+
+def save_manual_closing_record(month_key: str, record: dict) -> None:
+    from closing_dashboard import CLOSING_KEY_PREFIX
+
+    rpc("fm_salvar_configuracao", {
+        "p_chave": CLOSING_KEY_PREFIX + month_key,
+        "p_valor": record,
+    })
+
 def list_inventory_summaries() -> list[dict]:
     response = requests.get(
         f"{supabase_url()}/rest/v1/fm_estoque_resumos",

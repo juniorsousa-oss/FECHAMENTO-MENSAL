@@ -55,7 +55,9 @@ from cb_balance_math import (
     saldo_categoria as _sum_cb_category, numero_br as _decimal_number_br,
 )
 from competence_calendar import default_analysis_month, latest_closed_month, selectable_months, snapshot_is_current
-from closing_dashboard import closing_status, read_quality_rows
+from closing_dashboard import (
+    close_selected_month, official_closing_keys, read_quality_rows, valid_closing_base,
+)
 
 import inventory_db as db
 import central_fechamento_data as central_data
@@ -976,7 +978,7 @@ def render_central_status(context: dict) -> None:
     )
 
 
-def render_manual_contingency(imports_by_month: dict[str, dict]) -> None:
+def render_manual_contingency() -> None:
     with st.expander("CONTINGÊNCIA MANUAL", expanded=False):
         col_a, col_b = st.columns([0.8, 1.8])
         with col_a:
@@ -1023,9 +1025,7 @@ def render_manual_contingency(imports_by_month: dict[str, dict]) -> None:
                 hide_index=True,
             )
 
-        if imports_by_month.get(competencia_input.isoformat()):
-            st.warning(f"{month_label(competencia_input)} JÁ POSSUI FECHAMENTO SALVO.")
-
+        st.caption("Esta carga prepara a base para conferência. Não encerra a competência.")
         if st.button(
             "PROCESSAR CONTINGÊNCIA",
             type="primary",
@@ -1033,13 +1033,19 @@ def render_manual_contingency(imports_by_month: dict[str, dict]) -> None:
             key="fm_processar_contingencia",
             disabled=has_errors,
         ):
+            if competencia_input.isoformat() in official_closing_keys(
+                db.list_inventory_imports(), db.list_manual_closing_records()
+            ):
+                st.warning("Esta competência já foi encerrada. A base não foi substituída.")
+                return
             db.import_inventory_report(
                 competencia_input,
                 uploaded.name,
                 parsed["rows"],
             )
+            load_inventory_overview.clear()
             st.session_state["_import_ok"] = (
-                f"{month_label(competencia_input)} importado com sucesso."
+                f"Base de {month_label(competencia_input)} importada para conferência."
             )
             st.query_params["mes"] = competencia_input.strftime("%Y-%m")
             st.rerun()
@@ -2404,6 +2410,7 @@ def history_table_html(
     months: list[date],
     lookup: dict[tuple[str, str, str], dict],
     imports_map: dict[str, dict],
+    closed_keys: set[str] | None,
 ) -> str:
     rows = [
         '<div class="history-wrap history-desktop">',
@@ -2437,11 +2444,16 @@ def history_table_html(
             else current_value - initial_value
         )
         info = imports_map.get(competencia.isoformat(), {})
+        closing_label = (
+            "Não verificado" if closed_keys is None else
+            "Encerrado" if competencia.isoformat() in closed_keys else "Em aberto"
+        )
 
         compact.append(
             '<details class="history-compact-row"><summary>'
             f'<span>{month_label(competencia)}</span>{validation_badge(info)}</summary>'
             '<dl>'
+            f'<dt>Fechamento</dt><dd>{closing_label}</dd>'
             f'<dt>Inicial</dt><dd>{money_br(initial_value)}</dd>'
             f'<dt>Final</dt><dd>{money_br(current_value)}</dd>'
             f'<dt>Variação</dt><dd>{money_br(summary)}</dd>'
@@ -2455,7 +2467,7 @@ def history_table_html(
                 f'<div class="history-cell history-money" data-label="Estoque inicial">{money_br(initial_value)}</div>',
                 f'<div class="history-cell history-money" data-label="Estoque final">{money_br(current_value)}</div>',
                 f'<div class="history-cell history-money{delta_class(summary)}" data-label="Resumo">{money_br(summary)}</div>',
-                f'<div class="history-cell" data-label="Validação">{validation_badge(info)}</div>',
+                f'<div class="history-cell" data-label="Validação">{validation_badge(info)}<br>{closing_label}</div>',
                 '</div>',
             ]
         )
@@ -3488,8 +3500,8 @@ if _needs_inventory_core:
         preview_errors = list(
             central_parsed.get("errors") or []
         )
-        # Fechamentos gravados no banco são imutáveis para a VISUALIZAÇÃO.
-        # Nunca substituir competência encerrada com a prévia do Analítico.
+        # Não substituir uma base importada pela prévia do Analítico.
+        # A importação não equivale ao fechamento oficial.
         if current_key not in persisted_import_keys:
             imports.append(
             {
@@ -3551,15 +3563,14 @@ if _needs_inventory_core:
     )
 
     # Competências em análise não dependem de uma importação fechada.
-    # Outubro continua selecionável enquanto a conferência/contagem ocorre,
-    # sem gerar registros fictícios em fm_importacoes.
+    # Meses em conferência permanecem selecionáveis sem gravação automática.
     visible_months = selectable_months(
         available_months,
         live_competencia,
         current_competencia,
     )
-    # O histórico mostra apenas bases realmente carregadas (e prévia vigente);
-    # meses abertos sem estoque consolidado não aparecem como fechados.
+    # O histórico mantém as bases carregadas e a prévia vigente,
+    # mas a situação oficial é consultada separadamente.
     history_months = [
         competencia for competencia in available_months
         if competencia >= date(2026, 1, 1)
@@ -3571,15 +3582,14 @@ _FM_CORE_READY = perf_counter()
 with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
     if page == "Dashboard":
         dashboard_closing_month = previous_month(live_competencia)
-        _closing_source_parsed = central_parsed
-        _closing_source_name = str(
-            (central_context.get("meta") or {}).get("last_file_name")
-            or "ANALITICO.xltx"
-        )
-        _closing_source_kind = "central"
-        _closing_source_available = bool(
-            _current_analitico and central_parsed.get("rows")
-        )
+        try:
+            _official_closed_keys = official_closing_keys(
+                imports, db.list_manual_closing_records()
+            )
+            _closing_status_available = not bool(data_error)
+        except Exception:
+            _official_closed_keys = set()
+            _closing_status_available = False
 
         if data_error:
             st.error(f"Não foi possível carregar a base do fechamento: {data_error}")
@@ -3608,12 +3618,16 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
             _dashboard_imports_by_month = dict(imports_by_month)
             _dashboard_summary_map = dict(summary_map)
             _dashboard_selected_context = central_parsed
-            _dashboard_source_choice = "ESTOQUE ATUAL"
+            _reference_source = (
+                "ANALÍTICO GRAVADO"
+                if selected_month.isoformat() in persisted_import_keys
+                else "BASE DA COMPETÊNCIA"
+            )
 
             _manual_snapshot_rows = []
             _manual_snapshot_error = ""
             if (selected_month == dashboard_closing_month
-                    and dashboard_closing_month.isoformat() not in persisted_import_keys):
+                    and dashboard_closing_month.isoformat() not in _official_closed_keys):
                 try:
                     _manual_snapshot_rows = db.list_cb_system_balances(
                         selected_month
@@ -3628,15 +3642,14 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                     _dashboard_source_choice = st.radio(
                         "Fonte do estoque da competência",
                         [
-                            "ESTOQUE ATUAL",
+                            _reference_source,
                             f"CARGA MANUAL · {_closing_day_label}",
                         ],
                         horizontal=True,
                         key="fm_dashboard_stock_source",
                         help=(
-                            "ESTOQUE ATUAL usa o Analítico mais recente da Central. "
-                            "CARGA MANUAL usa a fotografia do último dia da competência "
-                            "salva em Chapas e Barramentos."
+                            "O Analítico gravado pertence à competência selecionada. "
+                            "A carga manual de Chapas e Barramentos é uma prévia de conferência."
                         ),
                     )
 
@@ -3712,13 +3725,6 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                             "manual_snapshot": True,
                         }
 
-                        _closing_source_parsed = _dashboard_selected_context
-                        _closing_source_name = _manual_file_name
-                        _closing_source_kind = "manual"
-                        _closing_source_available = bool(
-                            _dashboard_selected_context.get("rows")
-                        )
-
                 elif _manual_snapshot_error:
                     st.warning(
                         "Não foi possível consultar a carga manual do fechamento: "
@@ -3736,24 +3742,33 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
             )
 
             _has_selected_snapshot = bool(import_info)
-            _closing_saved = dashboard_closing_month.isoformat() in persisted_import_keys
-            _closing_pending = bool(_closing_source_parsed.get("errors"))
+            _selected_key = selected_month.isoformat()
+            _closed = _selected_key in _official_closed_keys
+            _saved_base = imports_by_month.get(_selected_key, {})
+            _selected_historical = selected_month < live_competencia
             _selected_pending = int(import_info.get("linhas_invalidas") or 0)
             with analysis_col:
                 if import_info.get("manual_snapshot"):
-                    st.caption("Carga manual de fechamento")
-                elif selected_month == live_competencia and selected_month.isoformat() not in persisted_import_keys:
+                    st.caption("Carga manual para conferência")
+                elif _selected_historical and _selected_key in persisted_import_keys:
+                    st.caption("Base do Analítico gravada")
+                elif selected_month == live_competencia and import_info:
                     st.caption("Posição atual do Analítico · ainda não é fechamento")
-                elif selected_month.isoformat() in persisted_import_keys:
-                    st.caption("Fechamento gravado")
             with closing_col:
-                if _closing_saved:
-                    last_closed = latest_closed_month(persisted_import_keys, live_competencia)
-                    st.metric("Último fechamento", month_label(last_closed or dashboard_closing_month))
+                if not _closing_status_available:
+                    st.metric("Fechamento", "Não verificado")
+                    st.caption("Não foi possível consultar a situação oficial.")
+                elif _closed:
+                    st.metric("Fechamento", "Encerrado")
+                    st.caption("Fechamento confirmado manualmente.")
+                elif _selected_historical:
+                    st.metric("Fechamento", "Em aberto")
+                    st.caption("Só encerra após confirmação manual.")
                 else:
-                    st.metric("Competência a encerrar", month_label(dashboard_closing_month))
-                    st.caption(closing_status(saved=False, available=_closing_source_available,
-                                              errors=_closing_pending))
+                    st.metric("Fechamento", "Em andamento")
+                    last_closed = latest_closed_month(_official_closed_keys, live_competencia)
+                    if last_closed:
+                        st.caption(f"Último fechamento confirmado: {month_label(last_closed)}")
                 _close_action_slot = st.container()
 
             if not _has_selected_snapshot:
@@ -3930,6 +3945,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                                     history_months,
                                     _dashboard_summary_map,
                                     _dashboard_imports_by_month,
+                                    _official_closed_keys if _closing_status_available else None,
                                 ),
                                 unsafe_allow_html=True,
                             )
@@ -4036,32 +4052,35 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
 
 
 
-        if visible_months and not _closing_saved:
+        if visible_months and _selected_historical and _closing_status_available and not _closed:
             with _close_action_slot:
-                if _closing_source_available and _closing_pending:
-                    st.caption("Corrija as pendências da base antes de gravar.")
-
-            if _closing_source_available and not _closing_pending and _close_action_slot.button(
-                "GRAVAR FECHAMENTO DA COMPETÊNCIA",
-                type="primary",
-                use_container_width=True,
-                key="fm_save_current_central",
-            ):
-                try:
-                    _source_name = _closing_source_name
-                    db.import_inventory_report(
-                        dashboard_closing_month,
-                        _source_name,
-                        _closing_source_parsed["rows"],
+                if not valid_closing_base(_saved_base):
+                    st.caption("Para fechar, importe uma base válida do período em Configurações → Alimentadores → Analítico.")
+                elif import_info.get("manual_snapshot"):
+                    st.caption("Volte à base gravada para confirmar o fechamento oficial.")
+                else:
+                    _base_stamp = str(_saved_base["importado_em"])
+                    _close_confirmed = st.checkbox(
+                        f"Conferi a base de {month_label(selected_month)} e quero encerrar.",
+                        key=f"fm_confirm_close_{_selected_key}_{_base_stamp}",
                     )
-                    load_inventory_overview.clear()
-                    st.session_state["_import_ok"] = (
-                        f"{month_label(dashboard_closing_month)} gravado com sucesso."
-                    )
-                    st.query_params["mes"] = live_competencia.strftime("%Y-%m")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"NÃO FOI POSSÍVEL GRAVAR O FECHAMENTO: {exc}")
+                    if st.button(
+                        "GRAVAR FECHAMENTO DA COMPETÊNCIA", type="primary",
+                        width="stretch", disabled=not _close_confirmed,
+                        key=f"fm_close_{_selected_key}",
+                    ):
+                        try:
+                            close_selected_month(
+                                selected_month, live_competencia, _base_stamp, _close_confirmed,
+                                db.list_inventory_imports, db.list_manual_closing_records,
+                                db.save_manual_closing_record,
+                            )
+                            st.session_state["_import_ok"] = (
+                                f"{month_label(selected_month)} encerrado manualmente."
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"NÃO FOI POSSÍVEL GRAVAR O FECHAMENTO: {exc}")
 
 
     elif page == "Conferência de chapas e barramentos":
@@ -5430,8 +5449,9 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                         from movement_analysis_ui import render_kardex_feeder
                         render_kardex_feeder(
                             current_month=live_competencia.isoformat()[:7],
-                            read_closed_months=lambda: {str(row.get("competencia") or "")[:7]
-                                                        for row in db.list_inventory_imports()},
+                            read_closed_months=lambda: official_closing_keys(
+                                db.list_inventory_imports(), db.list_manual_closing_records()
+                            ),
                         )
                     elif feeder == "AJUSTES DE ESTOQUE":
                         from movement_analysis_ui import render_adjustments_feeder
@@ -5454,7 +5474,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                             "Carga manual de contingência por competência. "
                             "A conexão automática segue monitorada em STATUS API.",
                         )
-                        render_manual_contingency(imports_by_month)
+                        render_manual_contingency()
                     elif feeder == "CHAPAS E BARRAMENTOS":
                         section_band(
                             "02 · ALIMENTAÇÃO", "ESTOQUE E CONTAGENS FÍSICAS",
