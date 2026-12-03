@@ -200,8 +200,8 @@ class TestReportAndLots(unittest.TestCase):
         self.assertEqual(table[["Solicitado", "Separado", "Conferido", "Baixado"]].iloc[0].tolist(),
                          [16.0, 16.0, 16.0, 11.0])
         conclusion = table.iloc[0]["Conclusão"]
-        self.assertIn("0001 (−2)", conclusion)
-        self.assertIn("0002 (−3)", conclusion)
+        self.assertIn("0001 (falta 2)", conclusion)
+        self.assertIn("0002 (falta 3)", conclusion)
         unknown = order_issue_table(details[details["OP"] == "999"], False)
         self.assertIsNone(unknown.iloc[0]["Baixado"])
         self.assertIn("não apurada", unknown.iloc[0]["Conclusão"])

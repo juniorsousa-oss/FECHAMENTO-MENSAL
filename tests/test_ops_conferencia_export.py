@@ -1,0 +1,110 @@
+import unittest
+from datetime import date, datetime
+from decimal import Decimal
+from io import BytesIO
+
+from openpyxl import load_workbook
+from streamlit.testing.v1 import AppTest
+
+import ops_conferencia_export as export
+import pmp_issue_view as view
+
+D = Decimal
+
+
+def fixtures():
+    plan, general, amounts, lots, actual = {}, [], {}, {}, {}
+    for index in range(16):
+        op = f"001234{index:02d}"
+        plan[op] = {"cliente": "Cliente demonstrativo" if index != 15 else "Outro cliente",
+                    "descricao": "=Projeto fictício" if index == 0 else "Conjunto demonstrativo",
+                    "faturamento": "02/12/2026", "carregamento": "01/12/2026", "patio": "3"}
+        code = f"00000{index:03d}"
+        general.append({"op": op, "codigo": code, "descricao": "=Material fictício" if index == 0 else "Material base",
+                        "necessaria": D(10), "atendida": D(10),
+                        "conferencia": "2026-11-29", "lote": "000001", "reporte": "2026-11-30"})
+        amounts[op, code] = D(10)
+        lots[op, code] = {"000001": D(10)}
+        actual[op] = D("12.34")
+    # A confirmed discrepancy with two different lots.
+    amounts["00123401", "00000001"] = D(9)
+    lots["00123401", "00000001"] = {"000001": D(7), "000002": D(2)}
+    # Material without reference in Geral for an otherwise matched OP.
+    amounts["00123402", "00000099"] = D(4)
+    lots["00123402", "00000099"] = {"000099": D(4)}
+    # Separate open demand with same confirmed and issued quantities.
+    general[3].update(necessaria=D(12))
+    # OP lacking confirmation of source coverage, not a known zero issue.
+    del amounts["00123404", "00000004"]
+    del lots["00123404", "00000004"]
+    del actual["00123404"]
+    return view.calculate(plan, set(), general, amounts, set(actual), lots,
+                          actual, prices={"00000000": D("1.25")})
+
+
+def sheet_rows(sheet, header=4):
+    labels = [cell.value for cell in sheet[header]]
+    return [dict(zip(labels, row)) for row in sheet.iter_rows(min_row=header + 1, values_only=True)]
+
+
+class TestOpsConferenceWorkbook(unittest.TestCase):
+    def test_all_filtered_orders_and_materials_with_native_values(self):
+        summary, details = fixtures()
+        filtered = view.filter_orders(summary, "Cliente demonstrativo", "Todas",
+                                      (date(2026, 12, 2),))
+        payload = export.export_workbook(filtered, details, card_status=view.card_status,
+                                         material_conclusion=view.material_conclusion,
+                                         context="Relatório de OPs v7")
+        book = load_workbook(BytesIO(payload))
+        self.assertEqual(book.sheetnames, ["OPs Geral", "Materiais"])
+        op_ws, mat_ws = book.worksheets
+        self.assertEqual(op_ws.freeze_panes, "B5")
+        self.assertEqual(mat_ws.freeze_panes, "C5")
+        self.assertTrue(op_ws.auto_filter.ref.endswith("19"))
+        self.assertTrue(mat_ws.auto_filter.ref.endswith("20"))
+        self.assertIn("Relatório de OPs v7", op_ws["A2"].value)
+        ops = {r["OP"]: r for r in sheet_rows(op_ws)}
+        items = {(r["OP"], r["Código"]): r for r in sheet_rows(mat_ws)}
+        self.assertEqual((len(ops), len(items)), (15, 16))
+        self.assertIn("00123414", ops)
+        self.assertNotIn("00123415", ops)
+        self.assertEqual(ops["00123400"]["Descrição"], "=Projeto fictício")
+        self.assertEqual(ops["00123400"]["Data de faturamento"], datetime(2026, 12, 2))
+        self.assertEqual(ops["00123400"]["Data de reporte"], datetime(2026, 11, 30))
+        self.assertEqual(ops["00123400"]["Baixa prevista (R$)"], 12.50)
+        self.assertEqual(ops["00123400"]["Baixa real (R$)"], 12.34)
+        self.assertEqual(ops["00123400"]["% de itens baixados"], 1)
+        self.assertEqual(ops["00123402"]["Itens com baixa sem referência"], 1)
+        self.assertIsNone(ops["00123404"]["Itens baixados"])
+        self.assertEqual(items["00123400", "00000000"]["Material"], "=Material fictício")
+        self.assertEqual(items["00123400", "00000000"]["Situação"], "Regularizado")
+        self.assertEqual(items["00123401", "00000001"]["Conferido − baixado"], 1)
+        self.assertEqual(items["00123401", "00000001"]["Falta de baixa por lote"], "000001: 3")
+        self.assertEqual(items["00123401", "00000001"]["Excesso de baixa por lote"], "000002: 2")
+        self.assertIn("referência no Geral", items["00123402", "00000099"]["Conclusão"])
+        self.assertIn("Separar 2", items["00123403", "00000003"]["Conclusão"])
+        self.assertIsNone(items["00123404", "00000004"]["Baixado"])
+        self.assertTrue(all(cell.data_type != "f" for ws in book for row in ws for cell in row))
+        colors = {row[3].fill.fgColor.rgb for row in mat_ws.iter_rows(min_row=5)
+                  if row[3].value in ("Pendência", "Divergência de quantidade", "Baixa sem referência no Geral")}
+        self.assertEqual(len(colors), 3)
+
+    def test_export_ui_prepares_only_on_click_and_downloads_excel(self):
+        program = """
+from pmp_issue_view import exports, filter_orders
+from test_ops_conferencia_export import fixtures
+summary, details = fixtures()
+chosen = filter_orders(summary, "Cliente demonstrativo", "Todas")
+exports(chosen, details, tokens=(("ops", 7, ""),))
+"""
+        app = AppTest.from_string(program).run()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.get("download_button"))
+        app.button(key="fm_pmp_prepare_export").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.get("download_button")[0].proto.label, "Baixar Excel")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
