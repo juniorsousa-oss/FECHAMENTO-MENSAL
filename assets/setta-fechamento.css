@@ -37,6 +37,14 @@
 [data-testid="stMainBlockContainer"] [data-stale="true"]:not(:has(.setta-inv-top,.setta-inv-intro)):not(.setta-inv-top *,.setta-inv-intro *) *{
  visibility:hidden!important;pointer-events:none!important;
 }
+/* Mantém o último quadro da Conferência durante a aplicação de filtros.
+   A regra genérica ainda bloqueia cliques nos nós antigos. */
+html:not([data-setta-page-updating]) [data-testid="stMainBlockContainer"]
+ [data-stale="true"]:is(.st-key-fm_pmp_flow,.st-key-fm_pmp_flow *,:has(.st-key-fm_pmp_flow)),
+html:not([data-setta-page-updating]) [data-testid="stMainBlockContainer"]
+ [data-stale="true"] :is(.st-key-fm_pmp_flow,.st-key-fm_pmp_flow *){
+ opacity:1!important;visibility:visible!important;
+}
 .setta-inv-route-loader{display:none}
 html[data-setta-page-updating] [class*="st-key-fm_route_body_"],
 html[data-setta-page-updating] .footer,

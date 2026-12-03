@@ -1,6 +1,6 @@
 (() => {
   // O HTML do topo é reemitido pelo Streamlit; o listener é único por página.
-  const assetVersion = 6;
+  const assetVersion = 7;
   if (window.__settaFechamentoNavigation?.version === assetVersion) return;
   const previous = window.__settaFechamentoNavigation;
   if (previous === true) return; // Live sessions running the legacy script switch on refresh.
@@ -153,6 +153,12 @@
       return;
     }
     const surface = pageSurface();
+    // Filtros na conferência mantêm a aba atual, mesmo durante a
+    // reconsulta da Central. Uma troca real de aba ainda usa beginPage.
+    if (surface?.querySelector('.st-key-fm_pmp_flow')) {
+      syncOpHeaders();
+      return;
+    }
     if (surface && (running || isStale(surface))) beginPage();
     else syncOpHeaders();
   }

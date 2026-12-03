@@ -291,3 +291,18 @@ render_cards(summary, details, positions)
         app.button(key="fm_pmp_previous").click().run()
         self.assertEqual(len([b for b in app.button if b.key.startswith("fm_pmp_expand_")]), 12)
         self.assertTrue(app.button(key="fm_pmp_previous").disabled)
+
+
+    def test_only_open_items_with_a_code_are_displayed(self):
+        import pandas as pd
+        from pmp_issue_view import order_issue_table
+        rows = pd.DataFrame([
+            {"Código": "00000001", "Diferença": 2.0, "Baixado": 3, "Inconsistência": "Falta de baixa"},
+            {"Código": "00000002", "Diferença": 0.0, "Baixado": 5, "Inconsistência": ""},
+            {"Código": "  ", "Diferença": 3.0, "Baixado": 0, "Inconsistência": "Falta de baixa"},
+            {"Código": None, "Diferença": None, "Baixado": None, "Inconsistência": ""},
+            {"Código": "00000003", "Diferença": None, "Baixado": 4,
+             "Inconsistência": "Baixa sem referência no Geral"},
+        ])
+        table = order_issue_table(rows, True)
+        self.assertEqual(table["Código"].tolist(), ["00000001", "00000003"])

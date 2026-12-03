@@ -492,7 +492,8 @@ def issue_conclusion(issue, has_ops):
 def order_issue_table(rows, has_ops):
     needs_review = (rows["Diferença"].abs().gt(float(EPS)).fillna(False)
                     | rows["Inconsistência"].eq("Baixa sem referência no Geral"))
-    issues = rows.loc[needs_review]
+    has_code = rows["Código"].astype("string").fillna("").str.strip().ne("")
+    issues = rows.loc[needs_review & has_code]
     records = []
     for _, issue in issues.iterrows():
         records.append({
@@ -541,7 +542,7 @@ def render_card(row, details, positions):
         rows = details.iloc[positions.get(op, [])]
         table = order_issue_table(rows, not row["Sem referência OPS"])
         if not table.empty:
-            st.dataframe(table, hide_index=True, height=310, use_container_width=True,
+            st.dataframe(table, hide_index=True, height="auto", use_container_width=True,
                          column_config={
                              "Material": st.column_config.TextColumn(width="medium"),
                              "Conclusão": st.column_config.TextColumn(width="large"),
@@ -633,6 +634,11 @@ def render_cards(view, details, positions):
 
 
 def render():
+    with st.container(key="fm_pmp_flow"):
+        render_view()
+
+
+def render_view():
     manual = st.session_state.get(MANUAL_KEY, {})
     tokens = ()
     try:
