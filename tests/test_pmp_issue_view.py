@@ -117,9 +117,9 @@ class TestPmpCards(unittest.TestCase):
         cards1, page, total = paged_orders(view, 1)
         cards3, last, _ = paged_orders(view, 500)
         self.assertEqual((len(cards1), page, total, len(cards3), last), (12, 1, 3, 2, 3))
-        self.assertEqual(card_status(rows[-1], False), ("danger", "2 divergências"))
-        self.assertEqual(card_status(rows[-2], True), ("warning", "Sem referência"))
-        self.assertEqual(card_status(rows[0], False), ("ok", "Sem divergência"))
+        self.assertEqual(card_status(rows[-1]), ("danger", "2 divergências"))
+        self.assertEqual(card_status(rows[-2]), ("warning", "1 divergência"))
+        self.assertEqual(card_status(rows[0]), ("ok", "Sem divergência"))
         self.assertEqual(len(filter_orders(view, "", "Sem divergência")), 24)
 
     def test_card_shows_only_own_differences_after_opening(self):
@@ -142,7 +142,7 @@ for op in ("123","456"):
          "DT CARREGAMENTO":"01/12/2026","Dias parado pátio":1,"Itens totais":2,
          "Separados":2,"Conferidos":2,"Baixados":1,
          "Inconsistências":1,"Sem referência Geral":False,"Sem referência OPS":False}
-    p.render_card(row, details, positions, False)
+    p.render_card(row, details, positions)
 '''
         app = AppTest.from_string(source).run()
         self.assertFalse(app.exception)
@@ -162,7 +162,7 @@ for op in ("123","456"):
 class TestReportAndLots(unittest.TestCase):
     def test_reporte_and_only_known_per_lot_differences(self):
         from datetime import date
-        from pmp_issue_view import differences, filter_orders, lot_display
+        from pmp_issue_view import filter_orders, order_issue_table
         ctx = {"cliente": "A", "descricao": "Projeto", "faturamento": "NI",
                "carregamento": "NI", "patio": "0"}
         plan = {op: ctx for op in ("123", "456", "789", "999")}
@@ -191,9 +191,16 @@ class TestReportAndLots(unittest.TestCase):
         self.assertEqual(search["OP"].tolist(), ["456"])
         by_op = details.set_index("OP")
         self.assertEqual(by_op.at["123", "Diferença"], 5)
-        lot_table = lot_display(differences(details[details["OP"] == "123"]))
-        self.assertEqual(lot_table["Lote"].tolist(), ["0001","0002"])
-        self.assertEqual(lot_table["Falta no lote"].tolist(), [2,3])
+        table = order_issue_table(details[details["OP"] == "123"], True)
+        self.assertEqual(len(table), 1)
+        self.assertEqual(table[["Solicitado", "Separado", "Conferido", "Baixado"]].iloc[0].tolist(),
+                         [16.0, 16.0, 16.0, 11.0])
+        conclusion = table.iloc[0]["Conclusão"]
+        self.assertIn("Lote 0001: falta 2", conclusion)
+        self.assertIn("Lote 0002: falta 3", conclusion)
+        unknown = order_issue_table(details[details["OP"] == "999"], False)
+        self.assertIsNone(unknown.iloc[0]["Baixado"])
+        self.assertIn("não apurada", unknown.iloc[0]["Conclusão"])
         self.assertEqual(by_op.at["789", "Detalhes por lote"][0],
                          ("0004", 6.0, 0.0, None, None))
         self.assertIn("sem lote", by_op.at["789", "Nota de lote"])
@@ -244,8 +251,12 @@ with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), 
         self.assertTrue(any("29/11/2026" in block.value for block in app.markdown))
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(app.dataframe[1].value["Lote"].tolist(), ["0011"])
-        self.assertEqual(app.dataframe[1].value["Falta no lote"].tolist(), [2.0])
+        self.assertEqual(len(app.dataframe), 1)
+        self.assertEqual(app.dataframe[0].value.columns.tolist(), [
+            "Código", "Material", "Solicitado", "Separado", "Conferido", "Baixado", "Conclusão",
+        ])
+        self.assertIn("Lote 0011: falta 2", app.dataframe[0].value.iloc[0]["Conclusão"])
+        self.assertFalse(app.checkbox)
 
         app.button(key="fm_pmp_prepare_export").click().run()
         self.assertFalse(app.exception)
@@ -255,3 +266,28 @@ with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), 
         self.assertTrue(any("Nenhuma OP" in x.value for x in app.info))
         self.assertEqual([x.label for x in app.get("expander")],
                          ["Atualizar bases", "Exportar relatório"])
+
+
+    def test_footer_arrows_page_forward_and_back(self):
+        from streamlit.testing.v1 import AppTest
+        program = """
+from decimal import Decimal as D
+from pmp_issue_view import calculate, prepare_view, render_cards
+ctx={"cliente":"Teste","descricao":"Painel","faturamento":"NI","carregamento":"NI","patio":"0"}
+orders={str(i).zfill(3):ctx for i in range(13)}
+summary, details, positions=prepare_view(calculate(orders,set(),[],{},set(),{}))
+render_cards(summary, details, positions)
+"""
+        app = AppTest.from_string(program).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.button(key="fm_pmp_previous").disabled)
+        self.assertFalse(app.button(key="fm_pmp_next").disabled)
+        self.assertEqual([b.key for b in app.button[-2:]], ["fm_pmp_previous", "fm_pmp_next"])
+        app.button(key="fm_pmp_next").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.button(key="fm_pmp_next").disabled)
+        self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
+                         ["fm_pmp_expand_012"])
+        app.button(key="fm_pmp_previous").click().run()
+        self.assertEqual(len([b for b in app.button if b.key.startswith("fm_pmp_expand_")]), 12)
+        self.assertTrue(app.button(key="fm_pmp_previous").disabled)

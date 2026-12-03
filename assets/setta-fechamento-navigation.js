@@ -1,6 +1,6 @@
 (() => {
   // O HTML do topo é reemitido pelo Streamlit; o listener é único por página.
-  const assetVersion = 5;
+  const assetVersion = 6;
   if (window.__settaFechamentoNavigation?.version === assetVersion) return;
   const previous = window.__settaFechamentoNavigation;
   if (previous === true) return; // Live sessions running the legacy script switch on refresh.
@@ -203,6 +203,19 @@
     if (!(event.target instanceof Element)) return;
     if (event.target.closest(toggleSelector)) {
       setDrawer(!drawerOpen());
+      return;
+    }
+    const pager = event.target.closest('.st-key-fm_issue_pager button');
+    if (!page && pager && !pager.disabled && accordion()) {
+      if (op) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      op = {target: '', clicked: null, start: performance.now()};
+      root.dataset.settaOpTransition = 'true';
+      accordion().setAttribute('aria-busy', 'true');
+      watch();
       return;
     }
     const opButton = event.target.closest('[class*="st-key-fm_issue_select_"] button');
