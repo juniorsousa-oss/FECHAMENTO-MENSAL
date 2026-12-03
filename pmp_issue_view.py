@@ -2,6 +2,8 @@
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
+from html import escape
+from math import ceil
 
 import pandas as pd
 import streamlit as st
@@ -257,7 +259,7 @@ def parse_payload(key, payload):
     return parse_ops(mv._xml_rows(raw))
 
 
-@st.cache_resource(max_entries=6, show_spinner=False)
+@st.cache_resource(max_entries=3, show_spinner=False)
 def load_central(key, version, updated):
     payload, meta = central.download_preferred_source(key)
     actual = meta.get("source_version", meta.get("version"))
@@ -275,9 +277,10 @@ def load_central(key, version, updated):
         return parse_payload(key, {"normalized": False, "raw": raw})
 
 
+@st.cache_resource(max_entries=1, show_spinner=False)
 def load(tokens):
     data = {key: load_central(key, version, updated) for key, version, updated in tokens}
-    return calculate(*data["for001"], data["relatorio_geral"], *data["ops"])
+    return prepare_view(calculate(*data["for001"], data["relatorio_geral"], *data["ops"]))
 
 
 LABELS = {"for001": "Plano Mestre de Produção", "relatorio_geral": "Relatório Geral",
@@ -308,6 +311,7 @@ def source_controls():
                             parsed = parse_payload(key, {"normalized": False, "raw": file.getvalue()})
                             staged[key] = {"name": file.name, "data": parsed}
                 st.session_state[MANUAL_KEY] = staged
+                st.session_state.pop("fm_pmp_manual_snapshot", None)
                 st.session_state[GEN_KEY] = generation + 1
                 st.session_state["fm_pmp_upload_notice"] = "Bases validadas e aplicadas à reconferência."
                 st.rerun()
@@ -318,11 +322,15 @@ def source_controls():
         a, b = st.columns(2)
         if a.button("RELER BASES DA CENTRAL", key="fm_pmp_refresh"):
             load_central.clear()
+            load.clear()
+            st.session_state.pop("fm_pmp_manual_snapshot", None)
             st.rerun()
         if b.button("RESTAURAR BASES DA CENTRAL", key="fm_pmp_reset", disabled=not bool(manual)):
             st.session_state.pop(MANUAL_KEY, None)
             st.session_state[GEN_KEY] = generation + 1
             load_central.clear()
+            load.clear()
+            st.session_state.pop("fm_pmp_manual_snapshot", None)
             st.rerun()
     notice = st.session_state.pop("fm_pmp_upload_notice", None)
     if notice:
@@ -330,18 +338,185 @@ def source_controls():
     return st.session_state.get(MANUAL_KEY, {})
 
 
+
+PAGE_SIZE = 12
+DETAIL_COLUMNS = ["Código", "Material", "Conferido (inferido)", "Baixado",
+                  "Diferença", "Inconsistência"]
+SUMMARY_COLUMNS = ["OP", "Cliente", "Descrição", "DT FAT.", "DT CARREGAMENTO",
+                   "Dias parado pátio", "Itens totais", "Separados", "Conferidos",
+                   "Baixados", "Inconsistências"]
+METRICS = (("Solicitados", "Itens totais"), ("Separados", "Separados"),
+           ("Conferidos", "Conferidos"), ("Baixados", "Baixados"))
+OPEN_CARD = "fm_pmp_open_op"
+
+
+def prepare_view(result):
+    summary, details = result
+    # Índice só de posições: não mantém outro DataFrame por OP.
+    return summary, details, details.groupby("OP", sort=False).indices
+
+
+def differences(rows):
+    return rows.loc[rows["Diferença"].abs().gt(float(EPS)).fillna(False)]
+
+
+def filter_orders(summary, query, mode):
+    view = summary
+    if query:
+        match = summary[["OP", "Cliente", "Descrição"]].astype(str).apply(
+            lambda s: s.str.contains(query, case=False, regex=False)).any(axis=1)
+        view = view[match]
+    absent = view["Sem referência Geral"] | view["Sem referência OPS"]
+    if mode == "Com divergência de quantidade":
+        view = view[view["Inconsistências"] > 0]
+    elif mode == "Sem divergência":
+        view = view[(view["Inconsistências"] == 0) & ~absent]
+    elif mode == "Sem referência nas bases":
+        view = view[absent]
+    return view.sort_values(["Prioridade", "Inconsistências", "OP"],
+                            ascending=[False, False, True])
+
+
+def paged_orders(view, requested):
+    pages = max(1, ceil(len(view) / PAGE_SIZE))
+    page = max(1, min(pages, int(requested)))
+    return view.iloc[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], page, pages
+
+
+def card_status(row, hidden):
+    absent = row["Sem referência Geral"] or row["Sem referência OPS"]
+    count = int(row["Inconsistências"])
+    if count and not hidden:
+        noun = "divergência" if count == 1 else "divergências"
+        return ("warning" if absent else "danger"), f"{count} {noun}"
+    if absent:
+        return "warning", "Sem referência"
+    return "ok", "Sem divergência"
+
+
+def format_count(value):
+    return "—" if pd.isna(value) or value == "NI" else f"{int(value):,}".replace(",", ".")
+
+
+def plain(value):
+    return "—" if pd.isna(value) or value == "NI" else str(value)
+
+
+def _toggle_card(op):
+    st.session_state[OPEN_CARD] = None if st.session_state.get(OPEN_CARD) == op else op
+
+
+def render_card(row, details, positions, hide_unreferenced):
+    op = row["OP"]
+    hidden = hide_unreferenced and row["Sem referência OPS"]
+    status, badge = card_status(row, hidden)
+    is_open = st.session_state.get(OPEN_CARD) == op
+    with st.container(border=True):
+        counters = "".join(
+            f'<span><strong>{format_count(row[key])}</strong><small>{label}</small></span>'
+            for label, key in METRICS
+        )
+        st.markdown(
+            f'<div class="fm-op-card"><div class="fm-op-heading">'
+            f'<strong>OP {escape(str(op))}</strong>'
+            f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span></div>'
+            f'<div class="fm-op-client">{escape(plain(row["Cliente"]))} · '
+            f'{escape(plain(row["Descrição"]))}</div>'
+            f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
+        )
+        st.button(
+            f'{"▴ Recolher" if is_open else "▾ Ver inconsistências"} · OP {op}',
+            key=f"fm_pmp_expand_{op}", on_click=_toggle_card, args=(op,),
+        )
+        if not is_open:
+            return
+        st.caption(f'Faturamento: {plain(row["DT FAT."])}  |  '
+                   f'Carregamento: {plain(row["DT CARREGAMENTO"])}  |  '
+                   f'Pátio (dias): {plain(row["Dias parado pátio"])}')
+        if row["Sem referência Geral"]:
+            st.warning("OP sem referência no Relatório Geral.")
+        if row["Sem referência OPS"]:
+            st.warning("OP sem referência no relatório de OPs. Isso não confirma baixa zerada.")
+        rows = details.iloc[positions.get(op, [])]
+        if hidden:
+            st.caption("As diferenças sem referência no OPS estão ocultas pelo filtro.")
+        elif not (issues := differences(rows)).empty:
+            st.markdown("**Produtos com inconsistência**")
+            st.dataframe(issues[DETAIL_COLUMNS], hide_index=True, height=280,
+                         use_container_width=True)
+        elif not row["Sem referência Geral"] and not row["Sem referência OPS"]:
+            st.info("Nenhuma diferença entre conferido e baixado.")
+        unmatched = rows.loc[rows["Inconsistência"].eq("Baixa sem referência no Geral")]
+        if not unmatched.empty:
+            st.markdown("**Baixas de materiais sem referência no Geral**")
+            st.dataframe(unmatched[["Código", "Baixado", "Lotes OPS"]], hide_index=True,
+                         height=170, use_container_width=True)
+        if not rows.empty and st.checkbox("Mostrar todos os materiais desta OP",
+                                         key=f"fm_pmp_materials_{op}"):
+            st.dataframe(rows[DETAIL_COLUMNS + ["Necessário", "Atendido", "Lotes Geral", "Lotes OPS"]],
+                         hide_index=True, height=280, use_container_width=True)
+
+
+def exports(view, details, only):
+    options = {"Resumo das OPs": "conferencia_pmp.csv",
+               "Inconsistências de quantidade": "inconsistencias_conferido_baixado.csv"}
+    with st.expander("EXPORTAR CONFERÊNCIA"):
+        selected = st.selectbox("Relatório", options, key="fm_pmp_export_kind")
+        if st.button("Preparar CSV", key="fm_pmp_prepare_export"):
+            if selected == "Resumo das OPs":
+                table = view[SUMMARY_COLUMNS].rename(columns={"Itens totais": "Solicitados"})
+            else:
+                eligible = view.loc[~view["Sem referência OPS"], "OP"] if only else view["OP"]
+                rows = details.loc[details["OP"].isin(eligible)]
+                table = differences(rows)[["OP", "Código", "Material", "Necessário", "Atendido",
+                                           "Conferido (inferido)", "Baixado", "Diferença", "Inconsistência"]]
+            st.download_button("Baixar CSV", table.to_csv(
+                index=False, sep=";", decimal=",").encode("utf-8-sig"),
+                options[selected], "text/csv", key="fm_pmp_export_file", on_click="ignore")
+
+
+CARD_STYLE = """
+<style>
+.fm-op-card {color:inherit}
+.fm-op-heading{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.fm-op-heading strong{font-size:1.08rem;letter-spacing:.015em}
+.fm-op-client{font-size:.85rem;margin:.25rem 0 .55rem;overflow-wrap:anywhere}
+.fm-op-badge{border-radius:999px;padding:.15rem .55rem;font-weight:650;font-size:.76rem}
+.fm-op-danger{background:#fff0ec;color:#942e23}
+.fm-op-warning{background:#fff3d1;color:#745100}
+.fm-op-ok{background:#e7f6ed;color:#215e46}
+.fm-op-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
+.fm-op-counts span{border-top:1px solid #869ab34a;padding:.38rem 0 .05rem}
+.fm-op-counts small{display:block;font-size:.73rem}
+@media(max-width:540px){.fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+"""
+
+
 def render():
     st.markdown("#### CONFERÊNCIA DE BAIXAS POR OP")
     manual = source_controls()
     try:
-        with st.spinner("Cruzando as três fontes..."):
-            central_keys = tuple(key for key in KEYS if key not in manual)
-            tokens = states(central_keys)
-            data = {key: load_central(key, version, updated) for key, version, updated in tokens}
-            data.update({key: entry["data"] for key, entry in manual.items()})
-            summary, details = calculate(*data["for001"], data["relatorio_geral"], *data["ops"])
-            if states(central_keys) != tokens:
-                raise RuntimeError("Uma fonte foi atualizada durante a conferência. Recarregue a tela.")
+        central_keys = tuple(key for key in KEYS if key not in manual)
+        tokens = states(central_keys)
+        with st.spinner("Conferindo as bases..."):
+            if manual:
+                generation = st.session_state.get(GEN_KEY, 0)
+                stamp = (tokens, generation)
+                snapshot = st.session_state.get("fm_pmp_manual_snapshot")
+                if snapshot is None or snapshot[0] != stamp:
+                    data = {key: load_central(key, version, updated) for key, version, updated in tokens}
+                    data.update({key: entry["data"] for key, entry in manual.items()})
+                    snapshot = (stamp, prepare_view(calculate(
+                        *data["for001"], data["relatorio_geral"], *data["ops"])))
+                    if states(central_keys) != tokens:
+                        raise RuntimeError("Uma fonte mudou. Recarregue a tela.")
+                    st.session_state["fm_pmp_manual_snapshot"] = snapshot
+                summary, details, positions = snapshot[1]
+            else:
+                summary, details, positions = load(tokens)
+                if states(central_keys) != tokens:
+                    raise RuntimeError("Uma fonte mudou. Recarregue a tela.")
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
         return
@@ -349,58 +524,34 @@ def render():
                      for key, version, updated in tokens]
     source_labels += [f"{LABELS[key]} · MANUAL: {entry['name']}" for key, entry in manual.items()]
     st.caption(" | ".join(source_labels))
-    st.caption("Contagem de códigos distintos por OP, com atendimento integral para os indicadores. "
-               "Conferência inferida pela data e pelo atendimento. OPS: TES diferentes de 010, 020 e 040.")
+    st.caption("Conferência inferida pela data e pelo atendimento. "
+               "Diferença = conferido − baixado. TES 010, 020 e 040 não entram na baixa.")
     a, b = st.columns([2, 1])
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
     mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Sem divergência",
                                     "Sem referência nas bases"], key="fm_pmp_mode_v2")
-    view = summary.copy()
-    if query:
-        match = view[["OP", "Cliente", "Descrição"]].astype(str).apply(
-            lambda s: s.str.contains(query, case=False, regex=False)).any(axis=1)
-        view = view[match]
-    if mode == "Com divergência de quantidade":
-        view = view[view["Inconsistências"] > 0]
-    elif mode == "Sem divergência":
-        view = view[(view["Inconsistências"] == 0) & ~view["Sem referência Geral"] & ~view["Sem referência OPS"]]
-    elif mode == "Sem referência nas bases":
-        view = view[view["Sem referência Geral"] | view["Sem referência OPS"]]
-    c1, c2, c3, c4 = st.columns(4)
-    for col, label, field in zip((c1, c2, c3, c4),
-                                 ("SOLICITADOS", "SEPARADOS", "CONFERIDOS", "BAIXADOS"),
-                                 ("Itens totais", "Separados", "Conferidos", "Baixados")):
-        col.metric(label, f"{int(view[field].sum()):,}".replace(",", "."))
-    st.caption(f"{len(view)} OPs exibidas · {int(view['Sem referência Geral'].sum())} sem referência no Geral "
-               f"· {int(view['Sem referência OPS'].sum())} sem referência no OPS.")
-    view = view.sort_values(["Prioridade", "Inconsistências", "OP"], ascending=[False, False, True])
-    columns = ["OP", "Cliente", "Descrição", "DT FAT.", "DT CARREGAMENTO", "Dias parado pátio",
-               "Itens totais", "Separados", "Conferidos", "Baixados", "Inconsistências"]
-    display = view[columns].rename(columns={"Itens totais": "Solicitados"})
-    st.dataframe(display, hide_index=True, use_container_width=True)
-    st.download_button("BAIXAR RESUMO CSV", display.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
-                       "conferencia_pmp.csv", "text/csv", key="fm_pmp_export")
-    st.markdown("#### INCONSISTÊNCIAS · CONFERIDO X BAIXADO")
-    selected = details[details["OP"].isin(view["OP"])].copy()
-    issues = selected[selected["Diferença"].notna() & (selected["Diferença"].abs() > float(EPS))].copy()
-    st.caption("Diferença = quantidade conferida − quantidade baixada. Positivo: falta de baixa; "
-               "negativo: baixa acima da conferência. OP ausente no OPS exige verificação adicional.")
+    view = filter_orders(summary, query, mode)
+    cols = st.columns(4)
+    for col, (label, field) in zip(cols, METRICS):
+        col.metric(label, format_count(view[field].sum()))
     only = st.checkbox("Ocultar diferenças de OPs sem referência no OPS", key="fm_pmp_hide_missing")
-    if only:
-        issues = issues[~issues["OP"].isin(view.loc[view["Sem referência OPS"], "OP"])]
-    st.write(f"**{len(issues)} produtos por OP com diferença de quantidade.**")
-    detail_cols = ["OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
-                   "Baixado", "Diferença", "Inconsistência"]
-    st.dataframe(issues[detail_cols], hide_index=True, use_container_width=True)
-    st.download_button("BAIXAR INCONSISTÊNCIAS CSV",
-                       issues[detail_cols].to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
-                       "inconsistencias_conferido_baixado.csv", "text/csv", key="fm_pmp_issues_export")
-    with st.expander("MATERIAIS SEM REFERÊNCIA NO RELATÓRIO GERAL"):
-        unmatched = selected[selected["Inconsistência"] == "Baixa sem referência no Geral"]
-        st.caption("Não entram no total solicitado nem na diferença de conferência: não há necessidade conhecida.")
-        st.dataframe(unmatched[["OP", "Código", "Baixado", "Lotes OPS"]], hide_index=True, use_container_width=True)
-    with st.expander("CONSULTAR TODOS OS MATERIAIS DE UMA OP"):
-        if not view.empty:
-            op = st.selectbox("OP", view["OP"].tolist(), key="fm_pmp_detail")
-            st.dataframe(selected[selected["OP"] == op][detail_cols + ["Lotes Geral", "Lotes OPS"]],
-                         hide_index=True, use_container_width=True)
+    exports(view, details, only)
+    if view.empty:
+        st.info("Nenhuma OP corresponde aos filtros.")
+        return
+    st.markdown(CARD_STYLE, unsafe_allow_html=True)
+    _, _, total_pages = paged_orders(view, 1)
+    if st.session_state.get("fm_pmp_page_filters") != (query, mode):
+        st.session_state["fm_pmp_page_filters"] = (query, mode)
+        st.session_state["fm_pmp_page"] = 1
+        st.session_state[OPEN_CARD] = None
+    if total_pages > 1:
+        requested = st.number_input("Página de OPs", min_value=1, max_value=total_pages, step=1,
+                                    key="fm_pmp_page")
+    else:
+        requested = 1
+    cards, page, _ = paged_orders(view, requested)
+    st.caption(f"OPs {(page - 1) * PAGE_SIZE + 1} a "
+               f"{(page - 1) * PAGE_SIZE + len(cards)} de {len(view)} · página {page}/{total_pages}")
+    for _, row in cards.iterrows():
+        render_card(row, details, positions, only)
