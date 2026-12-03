@@ -132,6 +132,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
         total = len(items)
         sep = conf = low = pending_sep = pending_conf = pending_low = 0
         alerts = set()
+        discrepancies = 0
         if op in conflicts:
             alerts.add("Conflito no PMP")
         if not total:
@@ -169,11 +170,20 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
                     flags.append("Baixa sem conferência")
                 if qty < -EPS:
                     flags.append("Quantidade baixada negativa")
+            difference = checked - qty
+            discrepancy = ""
+            if valid and abs(difference) > EPS:
+                discrepancies += 1
+                discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima da conferência")
+                if op not in ops_seen:
+                    discrepancy += " · OP sem referência no OPS"
             alerts.update(flags)
             details.append({
                 "OP": op, "Código": r["codigo"], "Material": r["descricao"],
                 "Necessário": float(need), "Atendido": float(attended),
                 "Conferido (inferido)": float(checked), "Baixado": float(qty),
+                "Diferença": float(difference) if valid else None,
+                "Inconsistência": discrepancy,
                 "Pendente baixa": float(max(need-qty, ZERO)) if confirmed else None,
                 "Lotes Geral": ", ".join(sorted(r["lotes"])),
                 "Lotes OPS": ", ".join(sorted(ops_lots.get((op, key), set()))),
@@ -186,6 +196,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
             alerts.add("Baixa sem referência no Geral")
             details.append({"OP": op, "Código": code, "Baixado": float(qty),
                             "Lotes OPS": ", ".join(sorted(ops_lots.get((op, code), set()))),
+                            "Inconsistência": "Baixa sem referência no Geral",
                             "Resultado": "Baixa sem referência no Geral"})
         shipped = any(context[k] != "NI" for k in ("faturamento", "carregamento"))
         summary.append({
@@ -198,18 +209,27 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
             "Pend. separação": pending_sep if total else None,
             "Pend. conferência": pending_conf if total else None,
             "Pend. baixa": pending_low if total else None,
+            "Inconsistências": discrepancies,
+            "Sem referência Geral": not bool(total),
+            "Sem referência OPS": op not in ops_seen,
             "Prioridade": "ALTA" if shipped and (pending_low or (total and low < total)) else "",
             "Resultado": " | ".join(sorted(alerts)) or "Regularizado",
         })
-    return pd.DataFrame(summary), pd.DataFrame(details)
+    return pd.DataFrame(summary), pd.DataFrame(details, columns=[
+        "OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
+        "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
+        "Lotes OPS", "Resultado",
+    ])
 
 
-def states():
-    raw = central.api_call("bundle_state", {"source_keys": list(KEYS), "derived_keys": []},
+def states(keys=KEYS):
+    if not keys:
+        return ()
+    raw = central.api_call("bundle_state", {"source_keys": list(keys), "derived_keys": []},
                            timeout=30).get("data") or {}
     by_key = {r["source_key"]: r for r in raw.get("sources") or []}
     tokens = []
-    for key in KEYS:
+    for key in keys:
         row = by_key.get(key, {})
         if not row.get("available") or row.get("status") != "ATUALIZADO":
             raise RuntimeError(f"Fonte {key} indisponível ou sem atualização concluída.")
@@ -217,87 +237,170 @@ def states():
     return tuple(tokens)
 
 
-@st.cache_resource(max_entries=2, show_spinner=False)
+def parse_payload(key, payload):
+    if payload["normalized"]:
+        pack = payload["pack"]
+        if key == "for001":
+            frame = central.normalized_frame(pack, sheet_name="PAINEL")
+            return parse_plan(frame.itertuples(index=False, name=None))
+        if key == "relatorio_geral":
+            return check.parse_general(central.normalized_frame(pack, sheet_contains="Geral"))
+        return parse_ops(mv.normalized_xml_rows(pack))
+    raw = payload["raw"]
+    if key == "for001":
+        matrix = ([cells.get(chr(65+i)) for i in range(20)]
+                  for sheet, row, cells, epoch in mv._xml_rows(raw)
+                  if sheet.strip().upper() == "PAINEL")
+        return parse_plan(matrix)
+    if key == "relatorio_geral":
+        return check.parse_raw(raw, key)
+    return parse_ops(mv._xml_rows(raw))
+
+
+@st.cache_resource(max_entries=6, show_spinner=False)
+def load_central(key, version, updated):
+    payload, meta = central.download_preferred_source(key)
+    actual = meta.get("source_version", meta.get("version"))
+    if actual is None or int(actual) != version:
+        raise RuntimeError(f"A fonte {key} mudou durante a leitura. Atualize a tela.")
+    try:
+        return parse_payload(key, payload)
+    except ValueError:
+        if not payload["normalized"]:
+            raise
+        raw, raw_meta = central.download_source(key)
+        raw_version = raw_meta.get("source_version", raw_meta.get("version"))
+        if raw_version is None or int(raw_version) != version:
+            raise RuntimeError(f"A fonte {key} mudou durante a leitura do arquivo original.")
+        return parse_payload(key, {"normalized": False, "raw": raw})
+
+
 def load(tokens):
-    data = {}
-    for key, version, updated in tokens:
-        payload, meta = central.download_preferred_source(key)
-        actual = meta.get("source_version", meta.get("version"))
-        if actual is None or int(actual) != version:
-            raise RuntimeError(f"A fonte {key} mudou durante a leitura. Atualize a tela.")
-        if payload["normalized"]:
-            pack = payload["pack"]
-            if key == "for001":
-                frame = central.normalized_frame(pack, sheet_name="PAINEL")
-                data[key] = parse_plan(frame.itertuples(index=False, name=None))
-            elif key == "relatorio_geral":
-                data[key] = check.parse_general(central.normalized_frame(pack, sheet_contains="Geral"))
-            else:
-                data[key] = parse_ops(mv.normalized_xml_rows(pack))
-        elif key == "for001":
-            matrix = ([cells.get(chr(65+i)) for i in range(20)]
-                      for sheet, row, cells, epoch in mv._xml_rows(payload["raw"])
-                      if sheet.strip().upper() == "PAINEL")
-            data[key] = parse_plan(matrix)
-        elif key == "relatorio_geral":
-            data[key] = check.parse_raw(payload["raw"], key)
-        else:
-            data[key] = parse_ops(mv._xml_rows(payload["raw"]))
+    data = {key: load_central(key, version, updated) for key, version, updated in tokens}
     return calculate(*data["for001"], data["relatorio_geral"], *data["ops"])
 
 
+LABELS = {"for001": "Plano Mestre de Produção", "relatorio_geral": "Relatório Geral",
+          "ops": "Relatório de OPs"}
+MANUAL_KEY = "fm_pmp_manual_sources"
+GEN_KEY = "fm_pmp_upload_generation"
+
+
+def source_controls():
+    manual = st.session_state.get(MANUAL_KEY, {})
+    with st.expander("ATUALIZAR BASES PARA RECONFERÊNCIA"):
+        st.caption("Envie uma ou mais bases atualizadas. As demais continuam na versão vigente da Central. "
+                   "A substituição é integral apenas nesta sessão; não grava na Central.")
+        generation = st.session_state.get(GEN_KEY, 0)
+        with st.form("fm_pmp_upload_form"):
+            uploads = {key: st.file_uploader(LABELS[key], type=["xlsx", "xltx"],
+                                           key=f"fm_pmp_upload_{key}_{generation}")
+                       for key in KEYS}
+            apply = st.form_submit_button("APLICAR BASES E RECONFERIR", type="primary")
+        if apply:
+            try:
+                if not any(f is not None for f in uploads.values()):
+                    raise ValueError("Selecione ao menos um arquivo atualizado.")
+                staged = dict(manual)
+                with st.spinner("Validando os arquivos enviados..."):
+                    for key, file in uploads.items():
+                        if file is not None:
+                            parsed = parse_payload(key, {"normalized": False, "raw": file.getvalue()})
+                            staged[key] = {"name": file.name, "data": parsed}
+                st.session_state[MANUAL_KEY] = staged
+                st.session_state[GEN_KEY] = generation + 1
+                st.session_state["fm_pmp_upload_notice"] = "Bases validadas e aplicadas à reconferência."
+                st.rerun()
+            except Exception as exc:
+                st.error("Nenhuma base manual foi substituída: " + str(exc))
+        for key, entry in manual.items():
+            st.caption(f"{LABELS[key]} · MANUAL · {entry['name']}")
+        a, b = st.columns(2)
+        if a.button("RELER BASES DA CENTRAL", key="fm_pmp_refresh"):
+            load_central.clear()
+            st.rerun()
+        if b.button("RESTAURAR BASES DA CENTRAL", key="fm_pmp_reset", disabled=not bool(manual)):
+            st.session_state.pop(MANUAL_KEY, None)
+            st.session_state[GEN_KEY] = generation + 1
+            load_central.clear()
+            st.rerun()
+    notice = st.session_state.pop("fm_pmp_upload_notice", None)
+    if notice:
+        st.success(notice)
+    return st.session_state.get(MANUAL_KEY, {})
+
+
 def render():
-    st.markdown("#### CONFERÊNCIA POR OP · PLANO MESTRE DE PRODUÇÃO")
-    st.caption("Contagem por código distinto · TES diferentes de 010, 020 e 040 · fonte OPS vigente da Central.")
-    if st.button("ATUALIZAR BASES", key="fm_pmp_refresh"):
-        load.clear()
-        st.rerun()
+    st.markdown("#### CONFERÊNCIA DE BAIXAS POR OP")
+    manual = source_controls()
     try:
         with st.spinner("Cruzando as três fontes..."):
-            tokens = states()
-            summary, details = load(tokens)
-            if states() != tokens:
+            central_keys = tuple(key for key in KEYS if key not in manual)
+            tokens = states(central_keys)
+            data = {key: load_central(key, version, updated) for key, version, updated in tokens}
+            data.update({key: entry["data"] for key, entry in manual.items()})
+            summary, details = calculate(*data["for001"], data["relatorio_geral"], *data["ops"])
+            if states(central_keys) != tokens:
                 raise RuntimeError("Uma fonte foi atualizada durante a conferência. Recarregue a tela.")
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
         return
-    st.caption(" | ".join(f"{key.upper()} V{version} · {central.format_dt(updated)}"
-                          for key, version, updated in tokens))
-    st.caption("Conferência inferida pela data e quantidade atendida; ausência de OP na fonte não comprova baixa. "
-               "A cobertura é limitada ao relatório OPS vigente, não ao histórico acumulado.")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("OPs PMP", len(summary))
-    c2.metric("ITENS TOTAIS", int(summary["Itens totais"].sum()))
-    c3.metric("ITENS BAIXADOS", int(summary["Baixados"].sum()))
-    c4.metric("OPs PRIORIDADE ALTA", int((summary["Prioridade"] == "ALTA").sum()))
+    source_labels = [f"{LABELS[key]} V{version} · {central.format_dt(updated)}"
+                     for key, version, updated in tokens]
+    source_labels += [f"{LABELS[key]} · MANUAL: {entry['name']}" for key, entry in manual.items()]
+    st.caption(" | ".join(source_labels))
+    st.caption("Contagem de códigos distintos por OP, com atendimento integral para os indicadores. "
+               "Conferência inferida pela data e pelo atendimento. OPS: TES diferentes de 010, 020 e 040.")
     a, b = st.columns([2, 1])
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
-    mode = b.selectbox("Situação", ["Todas", "Com alertas", "Regularizado", "Prioridade alta",
-                                   "Pendente de baixa", "Sem referência"], key="fm_pmp_mode")
+    mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Sem divergência",
+                                    "Sem referência nas bases"], key="fm_pmp_mode_v2")
     view = summary.copy()
     if query:
         match = view[["OP", "Cliente", "Descrição"]].astype(str).apply(
             lambda s: s.str.contains(query, case=False, regex=False)).any(axis=1)
         view = view[match]
-    if mode == "Com alertas":
-        view = view[view["Resultado"] != "Regularizado"]
-    elif mode == "Regularizado":
-        view = view[view["Resultado"] == "Regularizado"]
-    elif mode == "Prioridade alta":
-        view = view[view["Prioridade"] == "ALTA"]
-    elif mode != "Todas":
-        view = view[view["Resultado"].str.contains(mode, regex=False)]
-    view = view.sort_values(["Prioridade", "Pend. baixa", "OP"], ascending=[False, False, True])
-    st.dataframe(view, hide_index=True, use_container_width=True)
-    st.download_button("BAIXAR RESUMO CSV", view.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+    if mode == "Com divergência de quantidade":
+        view = view[view["Inconsistências"] > 0]
+    elif mode == "Sem divergência":
+        view = view[(view["Inconsistências"] == 0) & ~view["Sem referência Geral"] & ~view["Sem referência OPS"]]
+    elif mode == "Sem referência nas bases":
+        view = view[view["Sem referência Geral"] | view["Sem referência OPS"]]
+    c1, c2, c3, c4 = st.columns(4)
+    for col, label, field in zip((c1, c2, c3, c4),
+                                 ("SOLICITADOS", "SEPARADOS", "CONFERIDOS", "BAIXADOS"),
+                                 ("Itens totais", "Separados", "Conferidos", "Baixados")):
+        col.metric(label, f"{int(view[field].sum()):,}".replace(",", "."))
+    st.caption(f"{len(view)} OPs exibidas · {int(view['Sem referência Geral'].sum())} sem referência no Geral "
+               f"· {int(view['Sem referência OPS'].sum())} sem referência no OPS.")
+    view = view.sort_values(["Prioridade", "Inconsistências", "OP"], ascending=[False, False, True])
+    columns = ["OP", "Cliente", "Descrição", "DT FAT.", "DT CARREGAMENTO", "Dias parado pátio",
+               "Itens totais", "Separados", "Conferidos", "Baixados", "Inconsistências"]
+    display = view[columns].rename(columns={"Itens totais": "Solicitados"})
+    st.dataframe(display, hide_index=True, use_container_width=True)
+    st.download_button("BAIXAR RESUMO CSV", display.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
                        "conferencia_pmp.csv", "text/csv", key="fm_pmp_export")
-    if not view.empty and not details.empty:
-        op = st.selectbox("Detalhar materiais da OP", view["OP"].tolist(), key="fm_pmp_detail")
-        selected = details[details["OP"] == op]
-        if selected.empty:
-            st.info("OP sem materiais disponíveis nas fontes complementares.")
-        else:
-            st.dataframe(selected, hide_index=True, use_container_width=True)
-            st.download_button("BAIXAR DETALHAMENTO CSV",
-                               selected.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
-                               f"materiais_{op}.csv", "text/csv", key="fm_pmp_detail_export")
+    st.markdown("#### INCONSISTÊNCIAS · CONFERIDO X BAIXADO")
+    selected = details[details["OP"].isin(view["OP"])].copy()
+    issues = selected[selected["Diferença"].notna() & (selected["Diferença"].abs() > float(EPS))].copy()
+    st.caption("Diferença = quantidade conferida − quantidade baixada. Positivo: falta de baixa; "
+               "negativo: baixa acima da conferência. OP ausente no OPS exige verificação adicional.")
+    only = st.checkbox("Ocultar diferenças de OPs sem referência no OPS", key="fm_pmp_hide_missing")
+    if only:
+        issues = issues[~issues["OP"].isin(view.loc[view["Sem referência OPS"], "OP"])]
+    st.write(f"**{len(issues)} produtos por OP com diferença de quantidade.**")
+    detail_cols = ["OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
+                   "Baixado", "Diferença", "Inconsistência"]
+    st.dataframe(issues[detail_cols], hide_index=True, use_container_width=True)
+    st.download_button("BAIXAR INCONSISTÊNCIAS CSV",
+                       issues[detail_cols].to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+                       "inconsistencias_conferido_baixado.csv", "text/csv", key="fm_pmp_issues_export")
+    with st.expander("MATERIAIS SEM REFERÊNCIA NO RELATÓRIO GERAL"):
+        unmatched = selected[selected["Inconsistência"] == "Baixa sem referência no Geral"]
+        st.caption("Não entram no total solicitado nem na diferença de conferência: não há necessidade conhecida.")
+        st.dataframe(unmatched[["OP", "Código", "Baixado", "Lotes OPS"]], hide_index=True, use_container_width=True)
+    with st.expander("CONSULTAR TODOS OS MATERIAIS DE UMA OP"):
+        if not view.empty:
+            op = st.selectbox("OP", view["OP"].tolist(), key="fm_pmp_detail")
+            st.dataframe(selected[selected["OP"] == op][detail_cols + ["Lotes Geral", "Lotes OPS"]],
+                         hide_index=True, use_container_width=True)
