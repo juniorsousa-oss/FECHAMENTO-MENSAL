@@ -107,7 +107,7 @@ class TestPmpCards(unittest.TestCase):
         from pmp_issue_view import card_status, filter_orders, paged_orders
         import pandas as pd
         normal = {"Cliente": "Cliente A", "Descrição": "Painel", "Prioridade": "",
-                  "Inconsistências": 0, "Sem referência Geral": False,
+                  "Inconsistências": 0, "Demanda em aberto": False, "Sem referência Geral": False,
                   "Sem referência OPS": False}
         rows = [{**normal, "OP": f"{i:03d}"} for i in range(26)]
         rows[-1].update({"Prioridade": "ALTA", "Inconsistências": 2})
@@ -235,7 +235,7 @@ general=[
 ]
 amounts={("123","00000001"):D(3),("456","00000001"):D(3)}
 lots={("123","00000001"):{"0011":D(3)},("456","00000001"):{"0022":D(3)}}
-snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots))
+snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots,{"123":D("21.20"),"456":D("31.60")}))
 with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap), patch.object(p,"catalog_prices",return_value=(None,{})):
  p.render()
 '''
@@ -250,11 +250,15 @@ with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), 
         self.assertFalse(any("TES" in x.value for x in app.caption))
         date_filter = app.date_input(key="fm_pmp_billing_range")
         self.assertEqual(date_filter.label, "Data de faturamento")
+        self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
+                         ["R$ 52,80"])
         date_filter.set_value((date(2026,11,18),date(2026,11,18))).run()
         self.assertFalse(app.exception)
         self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
                          ["fm_pmp_expand_123"])
         self.assertTrue(any("29/11/2026" in block.value for block in app.markdown))
+        self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
+                         ["R$ 21,20"])
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
         self.assertEqual(len(app.dataframe), 1)
@@ -361,5 +365,40 @@ render_cards(summary, details, positions)
         box = cost_summary(main.loc["123"])
         self.assertIn("R$ 782,60", box)
         self.assertIn("R$ 675,17", box)
-        self.assertIn("Parcial", box)
+        self.assertNotIn("sem preço", box)
+        self.assertNotIn("sem custo", box)
         self.assertEqual(money_text(Decimal("1000.005")), "R$ 1.000,01")
+
+
+    def test_open_demand_separate_from_real_issue_or_missing_reference(self):
+        from pmp_issue_view import card_status, effective_total, filter_orders, order_issue_table
+        ctx = {"cliente":"A","descricao":"Painel","faturamento":"18/11/2026",
+               "carregamento":"NI","patio":"0"}
+        def row(op, code, req, sep, checked=True):
+            return {"op":op, "codigo":code, "necessaria":Decimal(req), "atendida":Decimal(sep),
+                    "conferencia":"2026-11-18" if checked else "", "lote":"000000002"}
+        plan = {op:ctx for op in ("123","456","789","999","888")}
+        items = [row("123","00000001",10,7), row("123","00000001",1,1,False),
+                 row("123","00000002",2,2), row("456","00000001",10,7),
+                 row("789","00000001",10,0,False), row("999","00000001",4,4),
+                 row("888","00000001",5,5), row("888","00000002",2,2,False)]
+        amount = {("123","00000001"):Decimal(7), ("123","00000002"):Decimal(2),
+                  ("456","00000001"):Decimal(4), ("999","00000001"):Decimal(4),
+                  ("888","00000001"):Decimal(5)}
+        real = {"123":Decimal("71.10"), "456":Decimal("42.20"),
+                "999":Decimal("44.05"), "888":Decimal("18.25")}
+        summary, details = calculate(plan, set(), items, amount, {"123","456","999","888"}, {}, real)
+        indexed = summary.set_index("OP")
+        self.assertEqual(card_status(indexed.loc["123"]), ("warning", "Demanda em aberto"))
+        self.assertEqual(card_status(indexed.loc["888"]), ("warning", "Demanda em aberto"))
+        self.assertEqual(card_status(indexed.loc["456"]), ("danger", "1 divergência"))
+        self.assertEqual(card_status(indexed.loc["789"]), ("warning", "Sem referência"))
+        self.assertEqual(card_status(indexed.loc["999"]), ("ok", "Sem divergência"))
+        open_view = filter_orders(summary, "", "Demanda em aberto")
+        self.assertEqual(set(open_view["OP"]), {"123","888"})
+        self.assertEqual(effective_total(open_view["Valor real"]), Decimal("89.35"))
+        table = order_issue_table(details[details["OP"] == "123"], True, demand_open=True)
+        self.assertEqual(table["Código"].tolist(), ["00000001"])
+        self.assertEqual(table["Conclusão"].tolist(), ["Separar 3 · Conferir 1"])
+        self.assertEqual(filter_orders(summary, "", "Sem divergência")["OP"].tolist(), ["999"])
+        self.assertIsNone(effective_total([None, float("nan")]))
