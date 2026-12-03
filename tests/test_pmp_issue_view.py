@@ -100,3 +100,60 @@ class TestPmpIssueView(unittest.TestCase):
 
     def test_difference(self):
         test_difference_is_against_confirmed_not_requested()
+
+
+class TestPmpCards(unittest.TestCase):
+    def test_status_and_pagination(self):
+        from pmp_issue_view import card_status, filter_orders, paged_orders
+        import pandas as pd
+        normal = {"Cliente": "Cliente A", "Descrição": "Painel", "Prioridade": "",
+                  "Inconsistências": 0, "Sem referência Geral": False,
+                  "Sem referência OPS": False}
+        rows = [{**normal, "OP": f"{i:03d}"} for i in range(26)]
+        rows[-1].update({"Prioridade": "ALTA", "Inconsistências": 2})
+        rows[-2].update({"Sem referência OPS": True, "Inconsistências": 1})
+        view = filter_orders(pd.DataFrame(rows), "cliente a", "Todas")
+        self.assertEqual(view.iloc[0]["OP"], "025")
+        cards1, page, total = paged_orders(view, 1)
+        cards3, last, _ = paged_orders(view, 500)
+        self.assertEqual((len(cards1), page, total, len(cards3), last), (12, 1, 3, 2, 3))
+        self.assertEqual(card_status(rows[-1], False), ("danger", "2 divergências"))
+        self.assertEqual(card_status(rows[-2], True), ("warning", "Sem referência"))
+        self.assertEqual(card_status(rows[0], False), ("ok", "Sem divergência"))
+        self.assertEqual(len(filter_orders(view, "", "Sem divergência")), 24)
+
+    def test_card_shows_only_own_differences_after_opening(self):
+        from streamlit.testing.v1 import AppTest
+        source = '''
+import pandas as pd
+import streamlit as st
+import pmp_issue_view as p
+details = pd.DataFrame([
+    {"OP":"123","Código":"ITEM-DIVERGENTE","Material":"A","Conferido (inferido)":5,
+     "Baixado":3,"Diferença":2,"Inconsistência":"Falta de baixa"},
+    {"OP":"123","Código":"ITEM-REGULAR","Material":"B","Conferido (inferido)":4,
+     "Baixado":4,"Diferença":0,"Inconsistência":""},
+    {"OP":"456","Código":"OUTRA-OP","Material":"C","Conferido (inferido)":4,
+     "Baixado":6,"Diferença":-2,"Inconsistência":"Baixa acima da conferência"},
+])
+positions = details.groupby("OP",sort=False).indices
+for op in ("123","456"):
+    row={"OP":op, "Cliente":"Empresa <teste>", "Descrição":"Painel","DT FAT.":"NI",
+         "DT CARREGAMENTO":"01/12/2026","Dias parado pátio":1,"Itens totais":2,
+         "Separados":2,"Conferidos":2,"Baixados":1,
+         "Inconsistências":1,"Sem referência Geral":False,"Sem referência OPS":False}
+    p.render_card(row, details, positions, False)
+'''
+        app = AppTest.from_string(source).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.dataframe), 0)
+        self.assertIn("&lt;teste&gt;", app.markdown[0].value)
+        app.button(key="fm_pmp_expand_123").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.dataframe), 1)
+        self.assertEqual(app.dataframe[0].value["Código"].tolist(), ["ITEM-DIVERGENTE"])
+        app.button(key="fm_pmp_expand_456").click().run()
+        self.assertEqual(len(app.dataframe), 1)
+        self.assertEqual(app.dataframe[0].value["Código"].tolist(), ["OUTRA-OP"])
+        app.button(key="fm_pmp_expand_456").click().run()
+        self.assertEqual(len(app.dataframe), 0)
