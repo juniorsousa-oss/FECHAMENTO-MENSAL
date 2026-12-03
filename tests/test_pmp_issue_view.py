@@ -62,3 +62,26 @@ def test_counts_by_code_partial_and_excess():
     assert len(detail[detail["OP"] == "123"]) == 3
     assert "Sem referência no Geral" in summary.set_index("OP").loc["456", "Resultado"]
     assert "Sem referência no OPS" in summary.set_index("OP").loc["789", "Resultado"]
+
+
+def test_difference_is_against_confirmed_not_requested():
+    context = {"cliente": "A", "descricao": "P", "faturamento": "NI",
+               "carregamento": "NI", "patio": "0"}
+    plan = {"123": context, "456": context}
+    general = [
+        {"op": "123", "codigo": "00000001", "necessaria": Decimal(10),
+         "atendida": Decimal(5), "conferencia": "2026-12-01", "lote": "A"},
+        {"op": "123", "codigo": "00000002", "necessaria": Decimal(10),
+         "atendida": Decimal(5), "conferencia": "2026-12-01", "lote": "B"},
+        {"op": "456", "codigo": "00000003", "necessaria": Decimal(10),
+         "atendida": Decimal(10), "conferencia": "2026-12-01", "lote": "C"},
+    ]
+    amounts = {("123", "00000001"): Decimal(5), ("123", "00000002"): Decimal(7)}
+    summary, details = calculate(plan, set(), general, amounts, {"123"}, {})
+    by_code = details.set_index("Código")
+    assert by_code.loc["00000001", "Diferença"] == 0
+    assert by_code.loc["00000001", "Inconsistência"] == ""
+    assert by_code.loc["00000002", "Diferença"] == -2
+    assert by_code.loc["00000003", "Diferença"] == 10
+    assert "sem referência no OPS" in by_code.loc["00000003", "Inconsistência"]
+    assert summary.set_index("OP").loc["123", "Inconsistências"] == 1
