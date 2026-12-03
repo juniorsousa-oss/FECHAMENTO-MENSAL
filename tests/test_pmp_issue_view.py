@@ -200,8 +200,8 @@ class TestReportAndLots(unittest.TestCase):
         self.assertEqual(table[["Solicitado", "Separado", "Conferido", "Baixado"]].iloc[0].tolist(),
                          [16.0, 16.0, 16.0, 11.0])
         conclusion = table.iloc[0]["Conclusão"]
-        self.assertIn("Lote 0001: falta 2", conclusion)
-        self.assertIn("Lote 0002: falta 3", conclusion)
+        self.assertIn("0001 (−2)", conclusion)
+        self.assertIn("0002 (−3)", conclusion)
         unknown = order_issue_table(details[details["OP"] == "999"], False)
         self.assertIsNone(unknown.iloc[0]["Baixado"])
         self.assertIn("não apurada", unknown.iloc[0]["Conclusão"])
@@ -236,7 +236,7 @@ general=[
 amounts={("123","00000001"):D(3),("456","00000001"):D(3)}
 lots={("123","00000001"):{"0011":D(3)},("456","00000001"):{"0022":D(3)}}
 snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots))
-with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap):
+with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap), patch.object(p,"catalog_prices",return_value=(None,{})):
  p.render()
 '''
         app = AppTest.from_string(program).run()
@@ -312,3 +312,54 @@ render_cards(summary, details, positions)
         ])
         table = order_issue_table(rows, True)
         self.assertEqual(table["Código"].tolist(), ["00000001", "00000003"])
+
+
+    def test_cost_uses_signed_total_not_unit_cost_or_duplicate(self):
+        from pmp_issue_view import cost_column
+        header = {"B":"Ord Producao", "C":"Tipo RE/DE", "D":"Produto", "F":"Quantidade",
+                  "H":"Custo Unitario", "I":"Custo", "J":"Documento", "K":"DT Emissao",
+                  "L":"Custo Stand.", "M":"TotalSTD", "N":"Lote", "O":"TP Movimento",
+                  "P":"Custo"}
+        self.assertEqual(cost_column(header), "I")
+        self.assertIsNone(cost_column({"I":"Custo","P":"Custo"}))
+        def row(op, tes, qty, actual, duplicate):
+            return {"B":op,"C":"RE0","D":"00000001","F":qty,"H":"99",
+                    "I":actual,"K":"2026-11-30","N":"0001","O":tes,"P":duplicate}
+        rows = [("OPS", 1, header, False)] + [
+            ("OPS", i, r, False) for i, r in enumerate([
+                row("123","520","3","9,97","9,97"),
+                row("123","550","-1","-2,25","2,25"),
+                row("123","010","1","6000","6000"),
+                row("456","550","2",None,"2000"),
+                row("789","520","1","0","0"),
+            ], 2)
+        ]
+        _, seen, _, real, missing = parse_ops(rows, with_cost=True)
+        self.assertEqual(seen, {"123","456","789"})
+        self.assertEqual(real, {"123":Decimal("7.72"),"789":Decimal("0")})
+        self.assertEqual(missing, {"456":1})
+
+    def test_predicted_cost_partial_and_actual_money_format(self):
+        from pmp_issue_view import cost_summary, money_text
+        context = {"cliente":"A","descricao":"P","faturamento":"NI","carregamento":"NI","patio":"0"}
+        plan = {op:context for op in ("123","456","789")}
+        def material(op, code, qty):
+            return {"op":op, "codigo":code, "necessaria":Decimal(qty),
+                    "atendida":Decimal(qty), "conferencia":"2026-11-30", "lote":"0001"}
+        summary, _ = calculate(plan, set(), [
+            material("123","00000001","4"), material("123","00000001","2.5"),
+            material("123","00000002","10"), material("456","00000001","1")
+        ], {}, {"123","456"}, {}, {"123":Decimal("675.17")}, {"123":1,"456":2},
+            prices={"00000001":120.4})
+        main = summary.set_index("OP")
+        self.assertEqual(main.at["123","Valor previsto"], Decimal("782.60"))
+        self.assertEqual(main.at["123","Materiais sem preço"], 1)
+        self.assertEqual(main.at["123","Valor real"], Decimal("675.17"))
+        self.assertEqual(main.at["123","Movimentos sem custo"], 1)
+        self.assertIsNone(main.at["456","Valor real"])
+        self.assertIsNone(main.at["789","Valor real"])
+        box = cost_summary(main.loc["123"])
+        self.assertIn("R$ 782,60", box)
+        self.assertIn("R$ 675,17", box)
+        self.assertIn("Parcial", box)
+        self.assertEqual(money_text(Decimal("1000.005")), "R$ 1.000,01")
