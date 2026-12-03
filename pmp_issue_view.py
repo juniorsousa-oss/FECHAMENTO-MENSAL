@@ -19,7 +19,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 3
+VIEW_SCHEMA = 4
 
 
 def parse_plan(matrix):
@@ -225,6 +225,8 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         sep = conf = low = pending_sep = pending_conf = pending_low = 0
         alerts = set()
         discrepancies = 0
+        has_open_demand = False
+        has_unmatched_issue = False
         if op in conflicts:
             alerts.add("Conflito no PMP")
         if not total:
@@ -274,6 +276,14 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                 discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima da conferência")
                 if op not in ops_seen:
                     discrepancy += " · OP sem referência no OPS"
+            separation_gap = max(need - attended, ZERO)
+            confirmation_gap = max(min(need, attended) - checked, ZERO)
+            pending_steps = []
+            if valid and separation_gap > EPS:
+                pending_steps.append(f"Separar {_format_quantity(separation_gap)}")
+            if valid and confirmation_gap > EPS:
+                pending_steps.append(f"Conferir {_format_quantity(confirmation_gap)}")
+            has_open_demand |= bool(pending_steps)
             alerts.update(flags)
             details.append({
                 "OP": op, "Código": r["codigo"], "Material": r["descricao"],
@@ -285,12 +295,14 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                 "Lotes Geral": ", ".join(sorted(r["lotes"])),
                 "Lotes OPS": ", ".join(sorted(lot for lot in issued_lots if lot)),
                 "Detalhes por lote": lot_rows, "Nota de lote": lot_note,
+                "Pendência da demanda": " · ".join(pending_steps),
                 "Resultado": " | ".join(flags) or "Regularizado",
             })
         for code in sorted(only_ops[op]):
             qty = amounts[op, code]
             if not qty:
                 continue
+            has_unmatched_issue = True
             alerts.add("Baixa sem referência no Geral")
             details.append({"OP": op, "Código": code, "Baixado": float(qty),
                             "Lotes OPS": ", ".join(sorted(lot for lot in ops_lots.get((op, code), {}) if lot)),
@@ -316,6 +328,8 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Pend. conferência": pending_conf if total else None,
             "Pend. baixa": pending_low if total else None,
             "Inconsistências": discrepancies,
+            "Demanda em aberto": bool(total and op in ops_seen and not discrepancies
+                                      and not has_unmatched_issue and has_open_demand),
             "Sem referência Geral": not bool(total),
             "Sem referência OPS": op not in ops_seen,
             "Prioridade": "ALTA" if shipped and (pending_low or (total and low < total)) else "",
@@ -324,7 +338,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
     return pd.DataFrame(summary), pd.DataFrame(details, columns=[
         "OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
         "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
-        "Lotes OPS", "Detalhes por lote", "Nota de lote", "Resultado",
+        "Lotes OPS", "Detalhes por lote", "Nota de lote", "Pendência da demanda", "Resultado",
     ])
 
 
@@ -498,8 +512,10 @@ def filter_orders(summary, query, mode, billing_range=()):
     absent = view["Sem referência Geral"] | view["Sem referência OPS"]
     if mode == "Com divergência de quantidade":
         view = view[view["Inconsistências"] > 0]
+    elif mode == "Demanda em aberto":
+        view = view[view["Demanda em aberto"]]
     elif mode == "Sem divergência":
-        view = view[(view["Inconsistências"] == 0) & ~absent]
+        view = view[(view["Inconsistências"] == 0) & ~absent & ~view["Demanda em aberto"]]
     elif mode == "Sem referência nas bases":
         view = view[absent]
     if billing_range:
@@ -524,6 +540,8 @@ def card_status(row):
         return ("warning" if absent else "danger"), f"{count} {noun}"
     if absent:
         return "warning", "Sem referência"
+    if row.get("Demanda em aberto", False):
+        return "warning", "Demanda em aberto"
     return "ok", "Sem divergência"
 
 
@@ -576,9 +594,11 @@ def issue_conclusion(issue, has_ops):
     return " · ".join(result)
 
 
-def order_issue_table(rows, has_ops):
+def order_issue_table(rows, has_ops, demand_open=False):
     needs_review = (rows["Diferença"].abs().gt(float(EPS)).fillna(False)
                     | rows["Inconsistência"].eq("Baixa sem referência no Geral"))
+    if demand_open:
+        needs_review |= rows["Pendência da demanda"].fillna("").ne("")
     has_code = rows["Código"].astype("string").fillna("").str.strip().ne("")
     issues = rows.loc[needs_review & has_code]
     records = []
@@ -589,7 +609,8 @@ def order_issue_table(rows, has_ops):
             "Separado": issue.get("Atendido"),
             "Conferido": issue.get("Conferido (inferido)"),
             "Baixado": issue["Baixado"] if has_ops else None,
-            "Conclusão": issue_conclusion(issue, has_ops),
+            "Conclusão": (issue["Pendência da demanda"] if demand_open
+                          else issue_conclusion(issue, has_ops)),
         })
     return pd.DataFrame(records, columns=OP_TABLE_COLUMNS)
 
@@ -601,18 +622,19 @@ def money_text(value):
     return "R$ " + f"{rounded:,.2f}".translate(str.maketrans(".,", ",."))
 
 
+def effective_total(values):
+    available = [value for value in values if pd.notna(value)]
+    return sum(available, ZERO) if available else None
+
+
 def cost_summary(row):
     values = []
-    for label, field, count, missing_what in (
-        ("Baixa prevista", "Valor previsto", "Materiais sem preço", "sem preço"),
-        ("Baixa real", "Valor real", "Movimentos sem custo", "sem custo"),
+    for label, field, hint in (
+        ("Baixa prevista", "Valor previsto", "Soma dos materiais com preço no Cadastro."),
+        ("Baixa real", "Valor real", "Soma dos valores de baixa registrados no OPS."),
     ):
         cents = money_text(row.get(field))
-        missing = int(row.get(count, 0) or 0)
-        note = (f"{'Parcial · ' if cents != '—' else ''}{missing} {missing_what}"
-                if missing else ("Sem referência" if cents == "—" else ""))
-        values.append(f'<div><small>{label}</small><strong>{cents}</strong>'
-                      + (f'<span>{escape(note)}</span>' if note else "") + '</div>')
+        values.append(f'<div title="{hint}"><small>{label}</small><strong>{cents}</strong></div>')
     return '<div class="fm-op-costs" aria-label="Valor de baixa">' + "".join(values) + '</div>'
 
 
@@ -620,6 +642,7 @@ def render_card(row, details, positions):
     op = row["OP"]
     status, badge = card_status(row)
     is_open = st.session_state.get(OPEN_CARD) == op
+    demand_open = bool(row.get("Demanda em aberto", False))
     with st.container(border=True):
         counters = "".join(
             f'<span><strong>{format_count(row[key])}</strong><small>{label}</small></span>'
@@ -637,8 +660,9 @@ def render_card(row, details, positions):
             f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
         )
         with st.container(key=f"fm_issue_select_{op}"):
+            closed_label = "▾ Ver demanda" if demand_open else "▾ Ver inconsistências"
             st.button(
-                f'{"▴ Recolher" if is_open else "▾ Ver inconsistências"} · OP {op}',
+                f'{"▴ Recolher" if is_open else closed_label} · OP {op}',
                 key=f"fm_pmp_expand_{op}", on_click=_toggle_card, args=(op,),
             )
         if not is_open:
@@ -650,7 +674,7 @@ def render_card(row, details, positions):
         if len(dates) > 1:
             st.caption("Datas de reporte registradas: " + ", ".join(map(display_day, dates)))
         rows = details.iloc[positions.get(op, [])]
-        table = order_issue_table(rows, not row["Sem referência OPS"])
+        table = order_issue_table(rows, not row["Sem referência OPS"], demand_open)
         if not table.empty:
             st.dataframe(table, hide_index=True, height="auto", use_container_width=True,
                          column_config={
@@ -790,15 +814,17 @@ def render_view():
         return
     a, b, c = st.columns([2, 1, 1])
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
-    mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Sem divergência",
-                                    "Sem referência nas bases"], key="fm_pmp_mode_v2")
+    mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Demanda em aberto",
+                                    "Sem divergência", "Sem referência nas bases"], key="fm_pmp_mode_v2")
     billing_range = c.date_input("Data de faturamento", value=(), format="DD/MM/YYYY",
                                 key="fm_pmp_billing_range",
                                 help="Filtra por dia ou intervalo de faturamento no Plano Mestre.")
     view = filter_orders(summary, query, mode, billing_range)
-    cols = st.columns(4)
+    cols = st.columns([1, 1, 1, 1, 1.55])
     for col, (label, field) in zip(cols, METRICS):
         col.metric(label, format_count(view[field].sum()))
+    cols[-1].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
+                    help="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.")
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
         source_controls(tokens, price_token)
