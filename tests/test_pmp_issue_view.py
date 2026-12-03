@@ -1,4 +1,5 @@
 from decimal import Decimal
+import unittest
 
 from pmp_issue_view import calculate, parse_ops, parse_plan
 
@@ -85,3 +86,17 @@ def test_difference_is_against_confirmed_not_requested():
     assert by_code.loc["00000003", "Diferença"] == 10
     assert "sem referência no OPS" in by_code.loc["00000003", "Inconsistência"]
     assert summary.set_index("OP").loc["123", "Inconsistências"] == 1
+
+
+class TestPmpIssueView(unittest.TestCase):
+    def test_plan(self):
+        test_plan_duplicates_and_dates()
+
+    def test_tes(self):
+        test_tes_excludes_only_three_codes()
+
+    def test_counts(self):
+        test_counts_by_code_partial_and_excess()
+
+    def test_difference(self):
+        test_difference_is_against_confirmed_not_requested()
