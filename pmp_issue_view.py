@@ -789,7 +789,7 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
 
     with st.expander("Exportar relatório"):
         st.caption(f"{len(view)} OPs dos filtros aplicados, em todas as páginas. "
-                   "Inclui todos os materiais dessas OPs.")
+                   "Materiais mostra só itens com ação pendente. Use o OPS mais recente e confirme o saldo no MES antes de lançar.")
         if st.button("Preparar Excel", key="fm_pmp_prepare_export", disabled=view.empty):
             source_versions = [f"{LABELS[key]} v{version}" for key, version, _ in tokens]
             source_versions += [f"{LABELS[key]} manual: {entry['name']}"

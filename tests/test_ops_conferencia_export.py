@@ -61,33 +61,42 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         self.assertEqual(op_ws.freeze_panes, "B5")
         self.assertEqual(mat_ws.freeze_panes, "C5")
         self.assertTrue(op_ws.auto_filter.ref.endswith("19"))
-        self.assertTrue(mat_ws.auto_filter.ref.endswith("20"))
         self.assertIn("Relatório de OPs v7", op_ws["A2"].value)
         ops = {r["OP"]: r for r in sheet_rows(op_ws)}
         items = {(r["OP"], r["Código"]): r for r in sheet_rows(mat_ws)}
-        self.assertEqual((len(ops), len(items)), (15, 16))
+        self.assertEqual((len(ops), len(items)), (15, 4))
         self.assertIn("00123414", ops)
         self.assertNotIn("00123415", ops)
-        self.assertEqual(ops["00123400"]["Descrição"], "=Projeto fictício")
-        self.assertEqual(ops["00123400"]["Data de faturamento"], datetime(2026, 12, 2))
-        self.assertEqual(ops["00123400"]["Data de reporte"], datetime(2026, 11, 30))
+        self.assertEqual(ops["00123400"]["Projeto"], "=Projeto fictício")
+        self.assertEqual(ops["00123400"]["Faturamento"], datetime(2026, 12, 2))
         self.assertEqual(ops["00123400"]["Baixa prevista (R$)"], 12.50)
         self.assertEqual(ops["00123400"]["Baixa real (R$)"], 12.34)
-        self.assertEqual(ops["00123400"]["% de itens baixados"], 1)
-        self.assertEqual(ops["00123402"]["Itens com baixa sem referência"], 1)
-        self.assertIsNone(ops["00123404"]["Itens baixados"])
-        self.assertEqual(items["00123400", "00000000"]["Material"], "=Material fictício")
-        self.assertEqual(items["00123400", "00000000"]["Situação"], "Regularizado")
-        self.assertEqual(items["00123401", "00000001"]["Conferido − baixado"], 1)
-        self.assertEqual(items["00123401", "00000001"]["Falta de baixa por lote"], "000001: 3")
-        self.assertEqual(items["00123401", "00000001"]["Excesso de baixa por lote"], "000002: 2")
-        self.assertIn("referência no Geral", items["00123402", "00000099"]["Conclusão"])
+        self.assertEqual(ops["00123402"]["Itens a validar"], 1)
+        self.assertNotIn(("00123400", "00000000"), items)
+        self.assertEqual(items["00123401", "00000001"]["Ação"], "Validar antes")
+        self.assertIsNone(items["00123401", "00000001"]["Falta baixar"])
+        self.assertIn("Falta líquida: 1", items["00123401", "00000001"]["Conclusão"])
+        self.assertIn("sem referência no Geral", items["00123402", "00000099"]["Conclusão"])
         self.assertIn("Separar 2", items["00123403", "00000003"]["Conclusão"])
-        self.assertIsNone(items["00123404", "00000004"]["Baixado"])
+        self.assertIsNone(items["00123404", "00000004"]["Falta baixar"])
         self.assertTrue(all(cell.data_type != "f" for ws in book for row in ws for cell in row))
-        colors = {row[3].fill.fgColor.rgb for row in mat_ws.iter_rows(min_row=5)
-                  if row[3].value in ("Pendência", "Divergência de quantidade", "Baixa sem referência no Geral")}
-        self.assertEqual(len(colors), 3)
+
+    def test_action_requires_reconciled_lots_and_never_reissues_excess(self):
+        item = {"OP":"0001", "Código":"00000001", "Material":"Item", "Unidade":"UN",
+                "Conferido (inferido)": 10, "Baixado": 3, "Diferença": 7,
+                "Detalhes por lote": (("001",4,3,1,0),("002",6,0,6,0))}
+        lines = export._item_rows(item, has_ops=True)
+        self.assertEqual([(l["Lote"],l["Falta baixar"]) for l in lines], [("001",1),("002",6)])
+        self.assertTrue(all(l["Ação"] == "Falta baixar" for l in lines))
+        self.assertEqual(export._item_rows(item, has_ops=False)[0]["Ação"], "Validar antes")
+        self.assertEqual(export._item_rows(item, has_ops=True, stale_ops=True)[0]["Ação"], "Validar antes")
+        item["Detalhes por lote"] = (("001",10,3,None,None),)
+        self.assertEqual(export._item_rows(item, has_ops=True)[0]["Ação"], "Validar antes")
+        item.update(Baixado=12, Diferença=-2, **{"Detalhes por lote":(("001",10,12,0,2),),
+                    "Observação OPS":"Possível duplicidade."})
+        line, = export._item_rows(item, has_ops=True)
+        self.assertEqual((line["Ação"],line["Baixa a maior"],line["Lote"]),("Baixa a maior",2,"001"))
+        self.assertIn("duplicidade",line["Conclusão"])
 
     def test_export_ui_prepares_only_on_click_and_downloads_excel(self):
         program = """
