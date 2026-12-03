@@ -287,7 +287,7 @@ def render():
         view = view[view["Prioridade"] == "ALTA"]
     elif mode != "Todas":
         view = view[view["Resultado"].str.contains(mode, regex=False)]
-    view = view.sort_values(["Prioridade", "Pend. baixa", "OP"], ascending=[True, False, True])
+    view = view.sort_values(["Prioridade", "Pend. baixa", "OP"], ascending=[False, False, True])
     st.dataframe(view, hide_index=True, use_container_width=True)
     st.download_button("BAIXAR RESUMO CSV", view.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
                        "conferencia_pmp.csv", "text/csv", key="fm_pmp_export")
