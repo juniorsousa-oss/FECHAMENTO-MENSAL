@@ -73,9 +73,9 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         self.assertEqual(ops["00123400"]["Baixa real (R$)"], 12.34)
         self.assertEqual(ops["00123402"]["Itens a validar"], 1)
         self.assertNotIn(("00123400", "00000000"), items)
-        self.assertEqual(items["00123401", "00000001"]["Ação"], "Validar antes")
-        self.assertIsNone(items["00123401", "00000001"]["Falta baixar"])
-        self.assertIn("Falta líquida: 1", items["00123401", "00000001"]["Conclusão"])
+        self.assertEqual(items["00123401", "00000001"]["Ação"], "Falta baixar")
+        self.assertEqual(items["00123401", "00000001"]["Falta baixar"], 1)
+        self.assertIn("000002: 2", items["00123401", "00000001"]["Conclusão"])
         self.assertIn("sem referência no Geral", items["00123402", "00000099"]["Conclusão"])
         self.assertIn("Separar 2", items["00123403", "00000003"]["Conclusão"])
         self.assertIsNone(items["00123404", "00000004"]["Falta baixar"])
@@ -97,6 +97,24 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         line, = export._item_rows(item, has_ops=True)
         self.assertEqual((line["Ação"],line["Baixa a maior"],line["Lote"]),("Baixa a maior",2,"001"))
         self.assertIn("duplicidade",line["Conclusão"])
+
+    def test_mixed_lots_keep_the_net_shortage_in_the_only_confirmed_original_lot(self):
+        item = {
+            "OP": "0001", "Código": "00110173", "Material": "Barramento",
+            "Conferido (inferido)": 5, "Baixado": 3, "Diferença": 2,
+            "Lotes Geral": "066113", "Lotes OPS": "064220",
+            "Detalhes por lote": (("064220",0,3,0,3),("066113",5,0,5,0)),
+        }
+        line, = export._item_rows(item, has_ops=True)
+        self.assertEqual((line["Ação"], line["Lote"], line["Falta baixar"]),
+                         ("Falta baixar", "066113", 2))
+        self.assertIn("064220: 3", line["Conclusão"])
+        item["Detalhes por lote"] = (("064220",0,3,0,3),("066113",2,0,2,0),("066114",3,0,3,0))
+        lines = export._item_rows(item, has_ops=True)
+        self.assertEqual([(l["Lote"], l["Qtd. a validar"]) for l in lines],
+                         [("066113", 2), ("066114", 3), ("064220", 3)])
+        self.assertTrue(all(l["Ação"] == "Validar antes" and "Falta no total: 2" in l["Conclusão"] for l in lines))
+        self.assertTrue(all(not l.get("Falta baixar") and not l.get("Baixa a maior") for l in lines))
 
     def test_export_ui_prepares_only_on_click_and_downloads_excel(self):
         program = """
