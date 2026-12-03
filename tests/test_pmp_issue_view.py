@@ -31,7 +31,7 @@ def test_tes_excludes_only_three_codes():
     quantities, seen, lots = parse_ops(rows)
     assert quantities["123", "00000001"] == Decimal(8)
     assert seen == {"123"}
-    assert lots["123", "00000001"] == {"L1"}
+    assert lots["123", "00000001"] == {"L1": Decimal(8)}
 
 
 def test_counts_by_code_partial_and_excess():
@@ -157,3 +157,86 @@ for op in ("123","456"):
         self.assertEqual(app.dataframe[0].value["Código"].tolist(), ["OUTRA-OP"])
         app.button(key="fm_pmp_expand_456").click().run()
         self.assertEqual(len(app.dataframe), 0)
+
+
+class TestReportAndLots(unittest.TestCase):
+    def test_reporte_and_only_known_per_lot_differences(self):
+        from datetime import date
+        from pmp_issue_view import differences, filter_orders, lot_display
+        ctx = {"cliente": "A", "descricao": "Projeto", "faturamento": "NI",
+               "carregamento": "NI", "patio": "0"}
+        plan = {op: ctx for op in ("123", "456", "789", "999")}
+        def row(op, sku, lot, qty, day=None):
+            return {"op": op, "codigo": sku, "necessaria": Decimal(qty),
+                    "atendida": Decimal(qty), "conferencia": "2026-11-28",
+                    "reporte": day, "lote": lot}
+        general = [row("123", "00000001", "0001", 6, "2026-11-29T10:40"),
+                   row("123", "00000001", "0002", 10, "2026-11-30"),
+                   row("456", "00000002", "0003", 4, "2026-11-30"),
+                   row("789", "00000003", "0004", 6),
+                   row("999", "00000004", "0005", 6)]
+        own = {("123", "00000001"): {"0001": Decimal(4), "0002": Decimal(7)},
+               ("456", "00000002"): {"0001": Decimal(4)},
+               ("789", "00000003"): {"": Decimal(4)}}
+        totals = {k: sum(v.values(), Decimal()) for k, v in own.items()}
+        summary, details = calculate(plan, set(), general, totals, {"123","456","789"}, own)
+        main = summary.set_index("OP")
+        self.assertEqual(main.at["123", "Data de reporte"], "2026-11-30")
+        self.assertEqual(main.at["123", "Datas de reporte"], ("2026-11-29","2026-11-30"))
+        self.assertEqual(main.at["789", "Data de reporte"], "")
+        self.assertEqual(main.at["456", "Inconsistências"], 0)  # troca sem diferença total
+        search = filter_orders(summary, "", "Todas", (date(2026,11,29),))
+        self.assertEqual(search["OP"].tolist(), ["123"])
+        search = filter_orders(summary, "456", "Todas", (date(2026,11,29),date(2026,11,30)))
+        self.assertEqual(search["OP"].tolist(), ["456"])
+        by_op = details.set_index("OP")
+        self.assertEqual(by_op.at["123", "Diferença"], 5)
+        lot_table = lot_display(differences(details[details["OP"] == "123"]))
+        self.assertEqual(lot_table["Lote"].tolist(), ["0001","0002"])
+        self.assertEqual(lot_table["Falta no lote"].tolist(), [2,3])
+        self.assertEqual(by_op.at["789", "Detalhes por lote"][0],
+                         ("0004", 6.0, 0.0, None, None))
+        self.assertIn("sem lote", by_op.at["789", "Nota de lote"])
+        self.assertIn("sem referência", by_op.at["999", "Nota de lote"])
+
+    def test_single_and_cross_lot_excess(self):
+        from pmp_issue_view import lot_evidence
+        rows, _ = lot_evidence({"0022": Decimal(10)}, {"0022": Decimal(7)}, True)
+        self.assertEqual(rows, (("0022", 10.0, 7.0, 3.0, 0.0),))
+        rows, _ = lot_evidence({"0022": Decimal(10)}, {"0033": Decimal(7)}, True)
+        self.assertEqual(rows, (("0022", 10.0, 0.0, 10.0, 0.0),
+                                ("0033", 0.0, 7.0, 0.0, 7.0)))
+
+    def test_filter_and_lot_panel_through_streamlit(self):
+        from datetime import date
+        from streamlit.testing.v1 import AppTest
+        program = '''
+from unittest.mock import patch
+from decimal import Decimal as D
+import pmp_issue_view as p
+ctx={"cliente":"Teste","descricao":"Painel","faturamento":"NI",
+     "carregamento":"NI","patio":"1"}
+plan={"123":ctx,"456":ctx}
+general=[
+ {"op":op,"codigo":"00000001","necessaria":D(5),"atendida":D(5),
+  "conferencia":day,"reporte":day,"lote":lot}
+ for op,day,lot in [("123","2026-11-29","0011"),("456","2026-11-30","0022")]
+]
+amounts={("123","00000001"):D(3),("456","00000001"):D(3)}
+lots={("123","00000001"):{"0011":D(3)},("456","00000001"):{"0022":D(3)}}
+snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots))
+with patch.object(p,"source_controls",return_value={}), patch.object(p,"states",return_value=()), patch.object(p,"load",return_value=snap):
+ p.render()
+'''
+        app = AppTest.from_string(program).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.dataframe), 0)
+        app.date_input(key="fm_pmp_report_range").set_value((date(2026,11,29),date(2026,11,29))).run()
+        self.assertFalse(app.exception)
+        self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
+                         ["fm_pmp_expand_123"])
+        self.assertTrue(any("29/11/2026" in block.value for block in app.markdown))
+        app.button(key="fm_pmp_expand_123").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[1].value["Lote"].tolist(), ["0011"])
+        self.assertEqual(app.dataframe[1].value["Falta no lote"].tolist(), [2.0])
