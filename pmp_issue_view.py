@@ -1,7 +1,7 @@
 """Conferência gerencial por OP + material, com universo definido pelo PMP."""
 from collections import defaultdict
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from html import escape
 from math import ceil
 
@@ -19,7 +19,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 2
+VIEW_SCHEMA = 3
 
 
 def parse_plan(matrix):
@@ -66,15 +66,36 @@ def parse_plan(matrix):
     return records, conflicts
 
 
-def parse_ops(rows):
+def cost_column(cells):
+    names = {col: ops_lot_source._header_token(name) for col, name in cells.items()}
+    explicit = [col for col, name in names.items() if name in
+                {"CUSTOTOTAL", "VALORTOTAL", "VALORTOTALBAIXA", "CUSTOREAL", "VALORMOVIMENTO"}]
+    if explicit:
+        return explicit[0] if len(explicit) == 1 else None
+    candidates = [col for col, name in names.items() if name == "CUSTO"]
+    if len(candidates) == 1:
+        return candidates[0]
+    # No OPS da Setta, o Custo logo após Custo Unitário é o total
+    # com sinal. A última coluna, também Custo, pode ser absoluta.
+    cols = sorted(names, key=lambda col: (len(col), col))
+    adjacent = [col for i, col in enumerate(cols) if i and col in candidates
+                and names[cols[i - 1]] in {"CUSTOUNITARIO", "CUSTOUNIT"}]
+    return adjacent[0] if len(adjacent) == 1 else None
+
+
+def parse_ops(rows, *, with_cost=False):
     """Lê toda a fonte atual; a regra TES não depende da lista fechada de RE/DE."""
     columns = {}
     amounts = defaultdict(Decimal)
     seen = set()
     lots = defaultdict(dict)
+    costs = defaultdict(Decimal)
+    missing_costs = defaultdict(int)
     for sheet, line, cells, epoch in rows:
         header = ops_lot_source._detect_header(cells)
         if header is not None:
+            if with_cost:
+                header["custo_real"] = cost_column(cells)
             columns[sheet] = header
             continue
         if sheet not in columns:
@@ -102,8 +123,19 @@ def parse_ops(rows):
         if qty:
             by_lot = lots[op, code]
             by_lot[lot] = by_lot.get(lot, ZERO) + qty
+        if with_cost:
+            value = cells.get(col["custo_real"])
+            if check.text(value):
+                try:
+                    costs[op] += mv.decimal(value)
+                except ValueError:
+                    missing_costs[op] += 1
+            elif qty:
+                missing_costs[op] += 1
     if not columns or not seen:
         raise ValueError("OPS sem cabeçalho ou movimentos válidos.")
+    if with_cost:
+        return amounts, seen, lots, dict(costs), dict(missing_costs)
     return amounts, seen, lots
 
 
@@ -134,7 +166,26 @@ def lot_evidence(confirmed, issued, has_ops):
     return tuple(result), note
 
 
-def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
+def projected_cost(items, prices):
+    total = ZERO
+    covered = missing = 0
+    for item in items.values():
+        qty = item["necessaria"]
+        if qty <= 0:
+            continue
+        price = prices.get(item["codigo"])
+        if price is None:
+            missing += 1
+            continue
+        total += qty * Decimal(str(price))
+        covered += 1
+    return (total if covered else None), missing
+
+
+def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_costs=None,
+              missing_costs=None, *, prices=None):
+    prices = prices or {}
+    missing_costs = missing_costs or {}
     demand = defaultdict(dict)
     report_days = defaultdict(set)
     for r in general:
@@ -246,12 +297,18 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
                             "Inconsistência": "Baixa sem referência no Geral",
                             "Resultado": "Baixa sem referência no Geral"})
         dates = tuple(sorted(report_days.get(op, ())))
+        forecast, unpriced = projected_cost(items, prices)
+        cost_gaps = missing_costs.get(op, 0)
+        actual = (actual_costs.get(op, ZERO if not cost_gaps else None)
+                  if actual_costs is not None and op in ops_seen else None)
         shipped = any(context[k] != "NI" for k in ("faturamento", "carregamento"))
         summary.append({
             "OP": op, "Cliente": context["cliente"], "Descrição": context["descricao"],
             "DT FAT.": context["faturamento"], "DT CARREGAMENTO": context["carregamento"],
             "Dias parado pátio": context["patio"],
             "Data de reporte": dates[-1] if dates else "", "Datas de reporte": dates,
+            "Valor previsto": forecast, "Materiais sem preço": unpriced,
+            "Valor real": actual, "Movimentos sem custo": cost_gaps,
             "Itens totais": total if total else None,
             "Separados": sep if total else None, "Conferidos": conf if total else None,
             "Baixados": low if total else None, "% baixa": round(100*low/total, 2) if total else None,
@@ -294,7 +351,7 @@ def parse_payload(key, payload):
             return parse_plan(frame.itertuples(index=False, name=None))
         if key == "relatorio_geral":
             return check.parse_general(central.normalized_frame(pack, sheet_contains="Geral"))
-        return parse_ops(mv.normalized_xml_rows(pack))
+        return parse_ops(mv.normalized_xml_rows(pack), with_cost=True)
     raw = payload["raw"]
     if key == "for001":
         matrix = ([cells.get(chr(65+i)) for i in range(20)]
@@ -303,7 +360,7 @@ def parse_payload(key, payload):
         return parse_plan(matrix)
     if key == "relatorio_geral":
         return check.parse_raw(raw, key)
-    return parse_ops(mv._xml_rows(raw))
+    return parse_ops(mv._xml_rows(raw), with_cost=True)
 
 
 @st.cache_resource(max_entries=3, show_spinner=False)
@@ -324,10 +381,25 @@ def load_central(key, version, updated, schema):
         return parse_payload(key, {"normalized": False, "raw": raw})
 
 
+def catalog_prices():
+    """Usa a mesma coluna ÚLT. PREÇO já validada no Fechamento."""
+    try:
+        from issue_check_ui import _catalog_price_records
+        state = central.source_state_for("cadastros")
+        if not state or state.get("status") != "ATUALIZADO" or not state.get("available"):
+            return None, {}
+        token = (int(state["version"]), str(state.get("last_update_at") or ""))
+        prices, _ = _catalog_price_records(*token)
+        return token, prices
+    except Exception:
+        # A origem auxiliar não pode derrubar a conferência.
+        return None, {}
+
+
 @st.cache_resource(max_entries=1, show_spinner=False)
-def load(tokens, schema):
+def load(tokens, schema, catalog_token=None, _prices=None):
     data = {key: load_central(key, version, updated, schema) for key, version, updated in tokens}
-    return prepare_view(calculate(*data["for001"], data["relatorio_geral"], *data["ops"]))
+    return prepare_view(calculate(*data["for001"], data["relatorio_geral"], *data["ops"], prices=_prices))
 
 
 LABELS = {"for001": "Plano Mestre de Produção", "relatorio_geral": "Relatório Geral",
@@ -336,11 +408,16 @@ MANUAL_KEY = "fm_pmp_manual_sources"
 GEN_KEY = "fm_pmp_upload_generation"
 
 
-def source_controls(tokens=()):
+def source_controls(tokens=(), price_token=None):
     manual = st.session_state.get(MANUAL_KEY, {})
     with st.expander("Atualizar bases"):
         for key, version, updated in tokens:
             st.caption(f"{LABELS[key]} V{version} · {central.format_dt(updated)}")
+        if price_token:
+            version, updated = price_token
+            st.caption(f"Cadastros · último preço de compra V{version} · {central.format_dt(updated)}")
+        else:
+            st.caption("Cadastros · preço de compra indisponível.")
         for key, entry in manual.items():
             st.caption(f"{LABELS[key]} · MANUAL: {entry['name']}")
         st.caption("O envio manual vale apenas nesta sessão. As bases da Central não são alteradas.")
@@ -469,24 +546,34 @@ def _format_quantity(value):
 def issue_conclusion(issue, has_ops):
     label = str(issue["Inconsistência"]) if has_ops else "Baixa não apurada"
     delta = issue["Diferença"]
-    if has_ops and pd.notna(delta):
-        label += f" ({_format_quantity(abs(delta))})"
     lots = issue.get("Detalhes por lote")
     note = issue.get("Nota de lote")
+    lots = lots if isinstance(lots, tuple) else ()
+    if has_ops and pd.notna(delta) and len(lots) == 1:
+        lot, _, _, missing, excess = lots[0]
+        if missing and abs(float(delta) - missing) <= float(EPS):
+            return f"Lote {lot}: falta {_format_quantity(missing)}"
+        if excess and abs(float(delta) + excess) <= float(EPS):
+            return f"Lote {lot}: excesso {_format_quantity(excess)}"
+    if has_ops and pd.notna(delta):
+        label = ("Falta líquida" if delta > 0 else "Excesso líquido")
+        label += f": {_format_quantity(abs(delta))}"
     chunks = []
-    if isinstance(lots, tuple):
-        for lot, _, _, missing, excess in lots:
-            if missing is not None and missing > float(EPS):
-                chunks.append(f"Lote {lot}: falta {_format_quantity(missing)}")
-            elif excess is not None and excess > float(EPS):
-                chunks.append(f"Lote {lot}: excesso {_format_quantity(excess)}")
-            elif len(lots) == 1 or missing is None:
-                chunks.append(f"Lote {lot}")
-    if not chunks and pd.notna(issue.get("Lotes OPS")) and issue.get("Lotes OPS"):
-        chunks.append(f"Lote(s) OPS: {issue['Lotes OPS']}")
+    for lot, _, _, missing, excess in lots:
+        if missing is not None and missing > float(EPS):
+            chunks.append(f"{lot} (−{_format_quantity(missing)})")
+        elif excess is not None and excess > float(EPS):
+            chunks.append(f"{lot} (+{_format_quantity(excess)})")
+        elif len(lots) == 1 or missing is None:
+            chunks.append(lot)
+    result = [label]
+    if chunks:
+        result.append("Lote(s): " + "; ".join(chunks))
+    elif pd.notna(issue.get("Lotes OPS")) and issue.get("Lotes OPS"):
+        result.append(f"Lote(s) OPS: {issue['Lotes OPS']}")
     if isinstance(note, str) and note and note not in label:
-        chunks.append(note)
-    return " · ".join([label, *chunks])
+        result.append(note)
+    return " · ".join(result)
 
 
 def order_issue_table(rows, has_ops):
@@ -507,6 +594,28 @@ def order_issue_table(rows, has_ops):
     return pd.DataFrame(records, columns=OP_TABLE_COLUMNS)
 
 
+def money_text(value):
+    if pd.isna(value):
+        return "—"
+    rounded = Decimal(str(value)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+    return "R$ " + f"{rounded:,.2f}".translate(str.maketrans(".,", ",."))
+
+
+def cost_summary(row):
+    values = []
+    for label, field, count, missing_what in (
+        ("Baixa prevista", "Valor previsto", "Materiais sem preço", "sem preço"),
+        ("Baixa real", "Valor real", "Movimentos sem custo", "sem custo"),
+    ):
+        cents = money_text(row.get(field))
+        missing = int(row.get(count, 0) or 0)
+        note = (f"{'Parcial · ' if cents != '—' else ''}{missing} {missing_what}"
+                if missing else ("Sem referência" if cents == "—" else ""))
+        values.append(f'<div><small>{label}</small><strong>{cents}</strong>'
+                      + (f'<span>{escape(note)}</span>' if note else "") + '</div>')
+    return '<div class="fm-op-costs" aria-label="Valor de baixa">' + "".join(values) + '</div>'
+
+
 def render_card(row, details, positions):
     op = row["OP"]
     status, badge = card_status(row)
@@ -517,13 +626,14 @@ def render_card(row, details, positions):
             for label, key in METRICS
         )
         st.markdown(
-            f'<div class="fm-op-card"><div class="fm-op-heading">'
+            f'<div class="fm-op-card"><div class="fm-op-top"><div><div class="fm-op-heading">'
             f'<strong>OP {escape(str(op))}</strong>'
             f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span></div>'
             f'<div class="fm-op-client">{escape(plain(row["Cliente"]))} · '
             f'{escape(plain(row["Descrição"]))}</div>'
             f'<div class="fm-op-report">Reporte: '
-            f'{escape(display_day(row.get("Data de reporte", "")))}</div>'
+            f'{escape(display_day(row.get("Data de reporte", "")))}</div></div>'
+            f'{cost_summary(row)}</div>'
             f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
         )
         with st.container(key=f"fm_issue_select_{op}"):
@@ -588,6 +698,15 @@ def exports(view, details):
 CARD_STYLE = """
 <style>
 .fm-op-card {color:inherit}
+.fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.85rem;align-items:start}
+.fm-op-costs{display:flex;flex-wrap:wrap;gap:.8rem;text-align:right;justify-content:flex-end}
+.fm-op-costs>div{min-width:7.2rem;padding:.32rem .55rem;border:1px solid #869ab34a;border-radius:8px}
+.fm-op-costs small,.fm-op-costs span{display:block;font-size:.68rem}
+.fm-op-costs strong{display:block;font-size:.90rem;white-space:nowrap}
+.fm-op-costs span{padding-top:.12rem}
+@media(max-width:640px){.fm-op-top{grid-template-columns:minmax(0,1fr)}
+ .fm-op-costs{justify-content:flex-start;text-align:left;margin-bottom:.55rem}}
+
 .fm-op-heading{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
 .fm-op-heading strong{font-size:1.08rem;letter-spacing:.015em}
 .fm-op-client{font-size:.85rem;margin:.25rem 0 .55rem;overflow-wrap:anywhere}
@@ -641,31 +760,33 @@ def render():
 def render_view():
     manual = st.session_state.get(MANUAL_KEY, {})
     tokens = ()
+    price_token = None
     try:
         central_keys = tuple(key for key in KEYS if key not in manual)
         tokens = states(central_keys)
         with st.spinner("Conferindo as bases..."):
+            price_token, prices = catalog_prices()
             if manual:
                 generation = st.session_state.get(GEN_KEY, 0)
-                stamp = (tokens, generation, VIEW_SCHEMA)
+                stamp = (tokens, generation, VIEW_SCHEMA, price_token)
                 snapshot = st.session_state.get("fm_pmp_manual_snapshot")
                 if snapshot is None or snapshot[0] != stamp:
                     data = {key: load_central(key, version, updated, VIEW_SCHEMA)
                             for key, version, updated in tokens}
                     data.update({key: entry["data"] for key, entry in manual.items()})
                     snapshot = (stamp, prepare_view(calculate(
-                        *data["for001"], data["relatorio_geral"], *data["ops"])))
+                        *data["for001"], data["relatorio_geral"], *data["ops"], prices=prices)))
                     if states(central_keys) != tokens:
                         raise RuntimeError("Uma fonte mudou. Recarregue a tela.")
                     st.session_state["fm_pmp_manual_snapshot"] = snapshot
                 summary, details, positions = snapshot[1]
             else:
-                summary, details, positions = load(tokens, VIEW_SCHEMA)
+                summary, details, positions = load(tokens, VIEW_SCHEMA, price_token, prices)
                 if states(central_keys) != tokens:
                     raise RuntimeError("Uma fonte mudou. Recarregue a tela.")
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
-        source_controls(tokens)
+        source_controls(tokens, price_token)
         return
     a, b, c = st.columns([2, 1, 1])
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
@@ -680,7 +801,7 @@ def render_view():
         col.metric(label, format_count(view[field].sum()))
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
-        source_controls(tokens)
+        source_controls(tokens, price_token)
         exports(view, details)
         return
     st.markdown(CARD_STYLE, unsafe_allow_html=True)
@@ -689,5 +810,5 @@ def render_view():
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
     render_cards(view, details, positions)
-    source_controls(tokens)
+    source_controls(tokens, price_token)
     exports(view, details)
