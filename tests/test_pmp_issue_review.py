@@ -1,0 +1,73 @@
+
+from decimal import Decimal as D
+from unittest import TestCase
+
+from pmp_issue_view import calculate, card_status, filter_orders, order_issue_table, parse_ops
+
+
+class TestOpsReview(TestCase):
+    def setUp(self):
+        header = {"B": "Ord Producao", "C": "Tipo RE/DE", "D": "Produto", "E": "Descricao",
+                  "F": "Quantidade", "G": "UM", "I": "Custo", "J": "Documento",
+                  "K": "DT Emissao", "N": "Lote", "O": "TP Movimento"}
+        data = [
+            ("123", "00000001", "RE0", "520", 2, "2026-10-31", "062887", "0001"),
+            ("123", "00000001", "RE1", "999", 2, "2026-11-06", "000000000", "0002"),
+            ("456", "00000003", "RE0", "520", 2, "2026-11-01", "0003", "0003"),
+            ("456", "00000004", "RE1", "999", 7, "2026-11-01", "0004", "0004"),
+            ("789", "00000005", "RE1", "999", 750, "2026-11-10", "062069", "0005"),
+            ("789", "00000005", "RE0", "520", 150, "2026-11-30", "064083", "0006"),
+            ("999", "00000006", "RE0", "520", 5, "2026-11-30", "0007", "0007"),
+        ]
+        rows = [("OPS", 1, header, False)]
+        for i, (op, code, kind, tes, qty, day, lot, doc) in enumerate(data, 2):
+            rows.append(("OPS", i, {"B": op, "C": kind, "D": code, "E": "PEÇA",
+                                    "F": qty, "G": "UN", "I": "1.00", "J": doc, "K": day,
+                                    "N": lot, "O": tes}, False))
+        def general(op, code, need, sep, lot, verified=True):
+            return {"op": op, "codigo": code, "necessaria": D(need), "atendida": D(sep),
+                    "conferencia": "2026-11-30" if verified else "", "lote": lot}
+        raw = [general("123", "00000001", 2, 2, "000000000"),
+               general("123", "00000002", 5, 0, "ABC", False),
+               general("456", "00000003", 2, 2, "0003"),
+               general("789", "00000005", 900, 750, "064083"),
+               general("999", "00000006", 5, 5, "0008")]
+        ctx = dict(cliente="Teste", descricao="Teste", faturamento="NI", carregamento="NI", patio="NI")
+        self.summary, self.details = calculate(
+            {op: ctx for op in ("123", "456", "789", "999")}, set(), raw,
+            *parse_ops(rows, with_cost=True, with_movements=True),
+        )
+
+    def test_missing_reference_is_not_regularized_or_quantity_error(self):
+        s = self.summary.set_index("OP").loc["456"]
+        self.assertEqual(s["Inconsistências"], 0)
+        self.assertEqual(card_status(s), ("warning", "1 material sem referência no Geral"))
+        self.assertEqual(filter_orders(self.summary, "", "Sem referência nas bases").OP.tolist(), ["456"])
+        self.assertNotIn("456", filter_orders(self.summary, "", "Sem divergência").OP.tolist())
+        only = self.details[self.details["Código"] == "00000004"].iloc[0]
+        self.assertEqual((only["Material"], only["Unidade"], only["Baixado"]), ("PEÇA", "UN", 7.0))
+
+    def test_documented_two_movements_and_other_pending_lines_are_retained(self):
+        d = self.details[self.details.OP == "123"].set_index("Código")
+        borne = d.loc["00000001"]
+        self.assertEqual(borne["Baixado"], 4)
+        self.assertIn("31/10/2026 · 0001 · RE0/TES 520 · lote 062887: 2", borne["Movimentos OPS"])
+        self.assertIn("06/11/2026 · 0002 · RE1/TES 999 · lote 000000000: 2", borne["Movimentos OPS"])
+        self.assertIn("Possível duplicidade", borne["Observação OPS"])
+        t = order_issue_table(self.details[self.details.OP == "123"], True).set_index("Código")
+        self.assertIn("Baixado acima do conferido: 2", t.loc["00000001", "Conclusão"])
+        self.assertIn("062887 (2 a mais)", t.loc["00000001", "Conclusão"])
+        self.assertEqual(t.loc["00000002", "Conclusão"], "Separar 5")
+
+    def test_partial_completion_not_described_as_above_request(self):
+        t = order_issue_table(self.details[self.details.OP == "789"], True).iloc[0]
+        self.assertEqual((t["Solicitado"], t["Conferido"], t["Baixado"]), (900, 750, 900))
+        self.assertIn("Baixado acima do conferido: 150", t["Conclusão"])
+        self.assertIn("Pendência apontada no Geral: Separar 150", t["Conclusão"])
+        self.assertNotIn("duplicidade", t["Conclusão"])
+
+    def test_same_quantity_different_lot_is_an_observation(self):
+        t = order_issue_table(self.details[self.details.OP == "999"], True).iloc[0]
+        self.assertEqual(self.summary.set_index("OP").loc["999", "Inconsistências"], 0)
+        self.assertIn("Lote divergente", t["Conclusão"])
+

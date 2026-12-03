@@ -19,7 +19,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 4
+VIEW_SCHEMA = 5
 
 
 def parse_plan(matrix):
@@ -83,7 +83,7 @@ def cost_column(cells):
     return adjacent[0] if len(adjacent) == 1 else None
 
 
-def parse_ops(rows, *, with_cost=False):
+def parse_ops(rows, *, with_cost=False, with_movements=False):
     """Lê toda a fonte atual; a regra TES não depende da lista fechada de RE/DE."""
     columns = {}
     amounts = defaultdict(Decimal)
@@ -91,11 +91,20 @@ def parse_ops(rows, *, with_cost=False):
     lots = defaultdict(dict)
     costs = defaultdict(Decimal)
     missing_costs = defaultdict(int)
+    movements = defaultdict(list)
+    labels = defaultdict(dict)
     for sheet, line, cells, epoch in rows:
         header = ops_lot_source._detect_header(cells)
         if header is not None:
             if with_cost:
                 header["custo_real"] = cost_column(cells)
+            if with_movements:
+                for role, aliases in (("descricao", {"DESCRICAO", "DESCRICAOPRODUTO"}),
+                                      ("unidade", {"UM", "UNIDADE", "UNIDADEMEDIDA"})):
+                    candidates = [col for col, value in cells.items()
+                                  if ops_lot_source._header_token(value) in aliases]
+                    if len(candidates) == 1:
+                        header[role] = candidates[0]
             columns[sheet] = header
             continue
         if sheet not in columns:
@@ -123,6 +132,20 @@ def parse_ops(rows, *, with_cost=False):
         if qty:
             by_lot = lots[op, code]
             by_lot[lot] = by_lot.get(lot, ZERO) + qty
+        if qty and with_movements:
+            for field in ("descricao", "unidade"):
+                label = check.text(cells.get(col.get(field)))
+                if label and field not in labels[op, code]:
+                    labels[op, code][field] = label
+            try:
+                movement_day = mv._date(cells.get(col["data"]), epoch)
+            except (TypeError, ValueError):
+                movement_day = None
+            movements[op, code].append((
+                display_day(str(movement_day)[:10]) if movement_day else "",
+                check.text(cells.get(col.get("documento"))),
+                check.text(cells.get(col["movimento"])).upper(), tes, lot, qty,
+            ))
         if with_cost:
             value = cells.get(col["custo_real"])
             if check.text(value):
@@ -134,9 +157,12 @@ def parse_ops(rows, *, with_cost=False):
                 missing_costs[op] += 1
     if not columns or not seen:
         raise ValueError("OPS sem cabeçalho ou movimentos válidos.")
+    result = (amounts, seen, lots)
     if with_cost:
-        return amounts, seen, lots, dict(costs), dict(missing_costs)
-    return amounts, seen, lots
+        result += (dict(costs), dict(missing_costs))
+    if with_movements:
+        result += (movements, labels)
+    return result
 
 
 def report_day(value):
@@ -182,10 +208,31 @@ def projected_cost(items, prices):
     return (total if covered else None), missing
 
 
+def movement_evidence(rows):
+    return "; ".join(
+        f"{day or 'Data não informada'} · {doc or 'sem doc.'} · {kind}/TES {tes} · "
+        f"lote {lot or 'não informado'}: {_format_quantity(qty)}"
+        for day, doc, kind, tes, lot, qty in rows
+    )
+
+
+def full_duplicate_hint(need, checked, rows):
+    # Apenas evidência de possível duplicidade. Não desconsidera baixas distintas
+    # nem afirma erro do ERP sem confirmar estorno/substituição.
+    return bool(
+        len(rows) == 2 and checked > EPS and abs(need - checked) <= EPS
+        and {(row[2], row[3]) for row in rows} == {("RE0", "520"), ("RE1", "999")}
+        and all(row[0] and row[1] and row[4] and abs(row[5] - checked) <= EPS for row in rows)
+        and rows[0][1] != rows[1][1]
+    )
+
+
 def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_costs=None,
-              missing_costs=None, *, prices=None):
+              missing_costs=None, ops_movements=None, ops_labels=None, *, prices=None):
     prices = prices or {}
     missing_costs = missing_costs or {}
+    ops_movements = ops_movements or {}
+    ops_labels = ops_labels or {}
     demand = defaultdict(dict)
     report_days = defaultdict(set)
     for r in general:
@@ -226,7 +273,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         alerts = set()
         discrepancies = 0
         has_open_demand = False
-        has_unmatched_issue = False
+        unmatched_issues = 0
         if op in conflicts:
             alerts.add("Conflito no PMP")
         if not total:
@@ -266,6 +313,8 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                     flags.append("Quantidade baixada negativa")
             difference = checked - qty
             discrepancy = ""
+            movement_rows = ()
+            observation = ""
             issued_lots = ops_lots.get((op, key), {})
             lot_rows, lot_note = (), ""
             if valid and abs(difference) > EPS:
@@ -274,8 +323,17 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                     r["conferidos_por_lote"], issued_lots, op in ops_seen,
                 )
                 discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima da conferência")
+                movement_rows = ops_movements.get((op, key), ())
+                if difference < -EPS and full_duplicate_hint(need, checked, movement_rows):
+                    observation = "Possível duplicidade: conferir lançamentos e estornos no Kardex"
                 if op not in ops_seen:
                     discrepancy += " · OP sem referência no OPS"
+            elif valid and op in ops_seen and checked > EPS:
+                checked_lots = r["conferidos_por_lote"]
+                if (checked_lots and issued_lots and "" not in checked_lots and "" not in issued_lots
+                        and any(abs(checked_lots.get(lot, ZERO) - issued_lots.get(lot, ZERO)) > EPS
+                                for lot in checked_lots.keys() | issued_lots.keys())):
+                    observation = "Lote divergente: a quantidade baixada confere"
             separation_gap = max(need - attended, ZERO)
             confirmation_gap = max(min(need, attended) - checked, ZERO)
             pending_steps = []
@@ -286,7 +344,9 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             has_open_demand |= bool(pending_steps)
             alerts.update(flags)
             details.append({
-                "OP": op, "Código": r["codigo"], "Material": r["descricao"],
+                "OP": op, "Código": r["codigo"],
+                "Material": r["descricao"] or ops_labels.get((op, key), {}).get("descricao"),
+                "Unidade": ops_labels.get((op, key), {}).get("unidade"),
                 "Necessário": float(need), "Atendido": float(attended),
                 "Conferido (inferido)": float(checked), "Baixado": float(qty),
                 "Diferença": float(difference) if valid else None,
@@ -295,6 +355,8 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                 "Lotes Geral": ", ".join(sorted(r["lotes"])),
                 "Lotes OPS": ", ".join(sorted(lot for lot in issued_lots if lot)),
                 "Detalhes por lote": lot_rows, "Nota de lote": lot_note,
+                "Movimentos OPS": movement_evidence(movement_rows),
+                "Observação OPS": observation,
                 "Pendência da demanda": " · ".join(pending_steps),
                 "Resultado": " | ".join(flags) or "Regularizado",
             })
@@ -302,10 +364,13 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             qty = amounts[op, code]
             if not qty:
                 continue
-            has_unmatched_issue = True
+            unmatched_issues += 1
             alerts.add("Baixa sem referência no Geral")
-            details.append({"OP": op, "Código": code, "Baixado": float(qty),
+            label = ops_labels.get((op, code), {})
+            details.append({"OP": op, "Código": code, "Material": label.get("descricao"),
+                            "Unidade": label.get("unidade"), "Baixado": float(qty),
                             "Lotes OPS": ", ".join(sorted(lot for lot in ops_lots.get((op, code), {}) if lot)),
+                            "Movimentos OPS": movement_evidence(ops_movements.get((op, code), ())),
                             "Inconsistência": "Baixa sem referência no Geral",
                             "Resultado": "Baixa sem referência no Geral"})
         dates = tuple(sorted(report_days.get(op, ())))
@@ -328,8 +393,9 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Pend. conferência": pending_conf if total else None,
             "Pend. baixa": pending_low if total else None,
             "Inconsistências": discrepancies,
+            "Materiais sem referência no Geral": unmatched_issues,
             "Demanda em aberto": bool(total and op in ops_seen and not discrepancies
-                                      and not has_unmatched_issue and has_open_demand),
+                                      and not unmatched_issues and has_open_demand),
             "Sem referência Geral": not bool(total),
             "Sem referência OPS": op not in ops_seen,
             "Prioridade": "ALTA" if shipped and (pending_low or (total and low < total)) else "",
@@ -339,6 +405,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         "OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
         "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
         "Lotes OPS", "Detalhes por lote", "Nota de lote", "Pendência da demanda", "Resultado",
+        "Movimentos OPS", "Observação OPS", "Unidade",
     ])
 
 
@@ -365,7 +432,7 @@ def parse_payload(key, payload):
             return parse_plan(frame.itertuples(index=False, name=None))
         if key == "relatorio_geral":
             return check.parse_general(central.normalized_frame(pack, sheet_contains="Geral"))
-        return parse_ops(mv.normalized_xml_rows(pack), with_cost=True)
+        return parse_ops(mv.normalized_xml_rows(pack), with_cost=True, with_movements=True)
     raw = payload["raw"]
     if key == "for001":
         matrix = ([cells.get(chr(65+i)) for i in range(20)]
@@ -374,7 +441,7 @@ def parse_payload(key, payload):
         return parse_plan(matrix)
     if key == "relatorio_geral":
         return check.parse_raw(raw, key)
-    return parse_ops(mv._xml_rows(raw), with_cost=True)
+    return parse_ops(mv._xml_rows(raw), with_cost=True, with_movements=True)
 
 
 @st.cache_resource(max_entries=3, show_spinner=False)
@@ -481,9 +548,6 @@ def source_controls(tokens=(), price_token=None):
 PAGE_SIZE = 12
 OP_TABLE_COLUMNS = ["Código", "Material", "Solicitado", "Separado",
                     "Conferido", "Baixado", "Conclusão"]
-SUMMARY_COLUMNS = ["OP", "Cliente", "Descrição", "Data de reporte", "DT FAT.", "DT CARREGAMENTO",
-                   "Dias parado pátio", "Itens totais", "Separados", "Conferidos",
-                   "Baixados", "Inconsistências"]
 METRICS = (("Solicitados", "Itens totais"), ("Separados", "Separados"),
            ("Conferidos", "Conferidos"), ("Baixados", "Baixados"))
 OPEN_CARD = "fm_pmp_open_op"
@@ -510,14 +574,15 @@ def filter_orders(summary, query, mode, billing_range=()):
             lambda s: s.str.contains(query, case=False, regex=False)).any(axis=1)
         view = view[match]
     absent = view["Sem referência Geral"] | view["Sem referência OPS"]
+    unmatched = view.get("Materiais sem referência no Geral", pd.Series(0, index=view.index)).gt(0)
     if mode == "Com divergência de quantidade":
         view = view[view["Inconsistências"] > 0]
     elif mode == "Demanda em aberto":
         view = view[view["Demanda em aberto"]]
     elif mode == "Sem divergência":
-        view = view[(view["Inconsistências"] == 0) & ~absent & ~view["Demanda em aberto"]]
+        view = view[(view["Inconsistências"] == 0) & ~absent & ~unmatched & ~view["Demanda em aberto"]]
     elif mode == "Sem referência nas bases":
-        view = view[absent]
+        view = view[absent | unmatched]
     if billing_range:
         start, end = (pd.Timestamp(billing_range[0]), pd.Timestamp(billing_range[-1]))
         billed = pd.to_datetime(view["DT FAT."], format="%d/%m/%Y", errors="coerce")
@@ -540,6 +605,10 @@ def card_status(row):
         return ("warning" if absent else "danger"), f"{count} {noun}"
     if absent:
         return "warning", "Sem referência"
+    unmatched = int(row.get("Materiais sem referência no Geral", 0))
+    if unmatched:
+        noun = "material" if unmatched == 1 else "materiais"
+        return "warning", f"{unmatched} {noun} sem referência no Geral"
     if row.get("Demanda em aberto", False):
         return "warning", "Demanda em aberto"
     return "ok", "Sem divergência"
@@ -564,6 +633,8 @@ def _format_quantity(value):
 def issue_conclusion(issue, has_ops):
     label = str(issue["Inconsistência"]) if has_ops else "Baixa não apurada"
     delta = issue["Diferença"]
+    if not has_ops:
+        return label
     lots = issue.get("Detalhes por lote")
     note = issue.get("Nota de lote")
     lots = lots if isinstance(lots, tuple) else ()
@@ -571,17 +642,17 @@ def issue_conclusion(issue, has_ops):
         lot, _, _, missing, excess = lots[0]
         if missing and abs(float(delta) - missing) <= float(EPS):
             return f"Lote {lot}: falta {_format_quantity(missing)}"
-        if excess and abs(float(delta) + excess) <= float(EPS):
-            return f"Lote {lot}: excesso {_format_quantity(excess)}"
-    if has_ops and pd.notna(delta):
-        label = ("Falta líquida" if delta > 0 else "Excesso líquido")
-        label += f": {_format_quantity(abs(delta))}"
+    if pd.notna(delta):
+        if delta > 0:
+            label = f"Falta de baixa: {_format_quantity(delta)}"
+        elif delta < 0:
+            label = f"Baixado acima do conferido: {_format_quantity(-delta)}"
     chunks = []
     for lot, _, _, missing, excess in lots:
         if missing is not None and missing > float(EPS):
-            chunks.append(f"{lot} (−{_format_quantity(missing)})")
+            chunks.append(f"{lot} (falta {_format_quantity(missing)})")
         elif excess is not None and excess > float(EPS):
-            chunks.append(f"{lot} (+{_format_quantity(excess)})")
+            chunks.append(f"{lot} ({_format_quantity(excess)} a mais)")
         elif len(lots) == 1 or missing is None:
             chunks.append(lot)
     result = [label]
@@ -591,14 +662,35 @@ def issue_conclusion(issue, has_ops):
         result.append(f"Lote(s) OPS: {issue['Lotes OPS']}")
     if isinstance(note, str) and note and note not in label:
         result.append(note)
+    observation = issue.get("Observação OPS")
+    if isinstance(observation, str) and observation:
+        result.append(observation)
     return " · ".join(result)
+
+
+def material_conclusion(issue, has_ops):
+    inconsistency = issue.get("Inconsistência")
+    observation = issue.get("Observação OPS")
+    pending = issue.get("Pendência da demanda")
+    if isinstance(inconsistency, str) and inconsistency:
+        result = issue_conclusion(issue, has_ops)
+        if isinstance(pending, str) and pending:
+            result += f" · Pendência apontada no Geral: {pending}"
+        return result
+    parts = []
+    if isinstance(pending, str) and pending:
+        parts.append(pending)
+    if isinstance(observation, str) and observation:
+        parts.append(observation)
+    return " · ".join(parts) or "Sem divergência"
 
 
 def order_issue_table(rows, has_ops, demand_open=False):
     needs_review = (rows["Diferença"].abs().gt(float(EPS)).fillna(False)
                     | rows["Inconsistência"].eq("Baixa sem referência no Geral"))
-    if demand_open:
-        needs_review |= rows["Pendência da demanda"].fillna("").ne("")
+    pending = rows.get("Pendência da demanda", pd.Series("", index=rows.index)).fillna("").ne("")
+    observation = rows.get("Observação OPS", pd.Series("", index=rows.index)).fillna("").ne("")
+    needs_review |= pending | observation
     has_code = rows["Código"].astype("string").fillna("").str.strip().ne("")
     issues = rows.loc[needs_review & has_code]
     records = []
@@ -609,8 +701,7 @@ def order_issue_table(rows, has_ops, demand_open=False):
             "Separado": issue.get("Atendido"),
             "Conferido": issue.get("Conferido (inferido)"),
             "Baixado": issue["Baixado"] if has_ops else None,
-            "Conclusão": (issue["Pendência da demanda"] if demand_open
-                          else issue_conclusion(issue, has_ops)),
+            "Conclusão": material_conclusion(issue, has_ops),
         })
     return pd.DataFrame(records, columns=OP_TABLE_COLUMNS)
 
@@ -690,33 +781,28 @@ def render_card(row, details, positions):
             )
             st.warning(f"Sem referência no {missing}.")
         else:
-            st.info("Nenhuma diferença entre conferido e baixado.")
+            st.info("Nenhuma pendência ou diferença entre conferido e baixado.")
 
 
-def exports(view, details):
-    options = {"Resumo das OPs": "conferencia_pmp.csv",
-               "Inconsistências de quantidade": "inconsistencias_conferido_baixado.csv"}
+def exports(view, details, *, tokens=(), price_token=None, manual=None):
+    from ops_conferencia_export import FILENAME, MIME, export_workbook
+
     with st.expander("Exportar relatório"):
-        selected = st.selectbox("Relatório", options, key="fm_pmp_export_kind")
-        if st.button("Preparar CSV", key="fm_pmp_prepare_export"):
-            if selected == "Resumo das OPs":
-                table = view[SUMMARY_COLUMNS].rename(columns={"Itens totais": "Solicitados"}).copy()
-                table["Data de reporte"] = table["Data de reporte"].map(
-                    lambda day: display_day(day) if day else "")
-            else:
-                rows = details.loc[details["OP"].isin(view["OP"])]
-                filtered = differences(rows)
-                table = filtered[["OP", "Código", "Material", "Necessário", "Atendido",
-                                  "Conferido (inferido)", "Baixado", "Diferença",
-                                  "Inconsistência", "Lotes Geral", "Lotes OPS", "Nota de lote"]].copy()
-                table["Data de reporte"] = table["OP"].map(view.set_index("OP")["Data de reporte"])
-                table["Falta por lote"] = filtered["Detalhes por lote"].map(
-                    lambda lots: "; ".join(
-                        f"{lot}: {missing:g}" for lot, _, _, missing, _ in lots
-                        if missing is not None and missing > float(EPS)))
-            st.download_button("Baixar CSV", table.to_csv(
-                index=False, sep=";", decimal=",").encode("utf-8-sig"),
-                options[selected], "text/csv", key="fm_pmp_export_file", on_click="ignore")
+        st.caption(f"{len(view)} OPs dos filtros aplicados, em todas as páginas. "
+                   "Inclui todos os materiais dessas OPs.")
+        if st.button("Preparar Excel", key="fm_pmp_prepare_export", disabled=view.empty):
+            source_versions = [f"{LABELS[key]} v{version}" for key, version, _ in tokens]
+            source_versions += [f"{LABELS[key]} manual: {entry['name']}"
+                                for key, entry in (manual or {}).items()]
+            if price_token:
+                source_versions.append(f"Cadastros v{price_token[0]}")
+            with st.spinner("Preparando o Excel de conferência..."):
+                file_data = export_workbook(
+                    view, details, card_status=card_status, material_conclusion=material_conclusion,
+                    context=" · ".join(source_versions),
+                )
+            st.download_button("Baixar Excel", file_data, FILENAME, MIME,
+                               key="fm_pmp_export_file", on_click="ignore")
 
 
 CARD_STYLE = """
@@ -828,7 +914,7 @@ def render_view():
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
         source_controls(tokens, price_token)
-        exports(view, details)
+        exports(view, details, tokens=tokens, price_token=price_token, manual=manual)
         return
     st.markdown(CARD_STYLE, unsafe_allow_html=True)
     if st.session_state.get("fm_pmp_page_filters") != (query, mode, billing_range, tokens):
@@ -837,4 +923,4 @@ def render_view():
         st.session_state[OPEN_CARD] = None
     render_cards(view, details, positions)
     source_controls(tokens, price_token)
-    exports(view, details)
+    exports(view, details, tokens=tokens, price_token=price_token, manual=manual)
