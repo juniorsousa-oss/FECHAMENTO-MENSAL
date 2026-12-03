@@ -185,7 +185,19 @@ def _item_rows(source, *, has_ops, stale_ops=False):
         return [line("Validar antes", "Sem quantidade de referência confiável. Não lançar.", known_lots, review=issued)]
     if delta is not None and delta > EPS:
         gap = _format_quantity(delta)
-        if missing and excess and all(m is not None and x is not None for _, _, _, m, x in lots):
+        coherent = (issued is not None and checked is not None and issued > EPS
+                    and abs(checked - issued - delta) <= EPS
+                    and abs(sum(q for _, q in missing) - sum(q for _, q in excess) - delta) <= EPS)
+        exact_lots = bool(lots) and all(m is not None and x is not None for _, _, _, m, x in lots)
+        if coherent and exact_lots and missing and excess:
+            original = [(lot, qty) for lot, qty, _, _, _ in lots
+                        if qty is not None and qty > EPS]
+            if (len(original) == len(missing) == 1 and original[0][0] == missing[0][0]
+                    and abs(sum(q for _, q in original) - checked) <= EPS):
+                lot, original_qty = original[0]
+                others = "; ".join(f"{other}: {_format_quantity(qty)}" for other, qty in excess)
+                return [line("Falta baixar", f"Conferido no lote original: {_format_quantity(original_qty)}. "
+                             f"Já baixado em outro lote: {others}.", lot, delta)]
             return mixed_review("Falta")
         if issued is None or checked is None or issued < -EPS or abs(checked - issued - delta) > EPS or excess or not missing or any(
             m is None or x is None for _, _, _, m, x in lots
