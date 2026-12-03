@@ -166,6 +166,8 @@ class TestReportAndLots(unittest.TestCase):
         ctx = {"cliente": "A", "descricao": "Projeto", "faturamento": "NI",
                "carregamento": "NI", "patio": "0"}
         plan = {op: ctx for op in ("123", "456", "789", "999")}
+        plan["123"] = {**ctx, "faturamento": "18/11/2026"}
+        plan["456"] = {**ctx, "faturamento": "20/11/2026"}
         def row(op, sku, lot, qty, day=None):
             return {"op": op, "codigo": sku, "necessaria": Decimal(qty),
                     "atendida": Decimal(qty), "conferencia": "2026-11-28",
@@ -185,10 +187,12 @@ class TestReportAndLots(unittest.TestCase):
         self.assertEqual(main.at["123", "Datas de reporte"], ("2026-11-29","2026-11-30"))
         self.assertEqual(main.at["789", "Data de reporte"], "")
         self.assertEqual(main.at["456", "Inconsistências"], 0)  # troca sem diferença total
-        search = filter_orders(summary, "", "Todas", (date(2026,11,29),))
+        search = filter_orders(summary, "", "Todas", (date(2026,11,18),))
         self.assertEqual(search["OP"].tolist(), ["123"])
-        search = filter_orders(summary, "456", "Todas", (date(2026,11,29),date(2026,11,30)))
+        search = filter_orders(summary, "456", "Todas", (date(2026,11,18),date(2026,11,20)))
         self.assertEqual(search["OP"].tolist(), ["456"])
+        self.assertTrue(filter_orders(summary, "", "Todas", (date(2026,11,30),)).empty)
+        self.assertEqual(len(filter_orders(summary, "", "Todas")), 4)
         by_op = details.set_index("OP")
         self.assertEqual(by_op.at["123", "Diferença"], 5)
         table = order_issue_table(details[details["OP"] == "123"], True)
@@ -223,7 +227,7 @@ from decimal import Decimal as D
 import pmp_issue_view as p
 ctx={"cliente":"Teste","descricao":"Painel","faturamento":"NI",
      "carregamento":"NI","patio":"1"}
-plan={"123":ctx,"456":ctx}
+plan={"123":{**ctx,"faturamento":"18/11/2026"},"456":{**ctx,"faturamento":"20/11/2026"}}
 general=[
  {"op":op,"codigo":"00000001","necessaria":D(5),"atendida":D(5),
   "conferencia":day,"reporte":day,"lote":lot}
@@ -244,7 +248,9 @@ with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), 
         self.assertTrue(any("Relatório de OPs V7" in x.value
                             for x in app.get("expander")[0].caption))
         self.assertFalse(any("TES" in x.value for x in app.caption))
-        app.date_input(key="fm_pmp_report_range").set_value((date(2026,11,29),date(2026,11,29))).run()
+        date_filter = app.date_input(key="fm_pmp_billing_range")
+        self.assertEqual(date_filter.label, "Data de faturamento")
+        date_filter.set_value((date(2026,11,18),date(2026,11,18))).run()
         self.assertFalse(app.exception)
         self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
                          ["fm_pmp_expand_123"])

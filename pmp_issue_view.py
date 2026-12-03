@@ -412,7 +412,7 @@ def display_day(value):
     return date.fromisoformat(value).strftime("%d/%m/%Y") if value else "Não informada"
 
 
-def filter_orders(summary, query, mode, report_range=()):
+def filter_orders(summary, query, mode, billing_range=()):
     view = summary
     if query:
         match = summary[["OP", "Cliente", "Descrição"]].astype(str).apply(
@@ -425,10 +425,10 @@ def filter_orders(summary, query, mode, report_range=()):
         view = view[(view["Inconsistências"] == 0) & ~absent]
     elif mode == "Sem referência nas bases":
         view = view[absent]
-    if report_range:
-        start, end = report_range[0].isoformat(), report_range[-1].isoformat()
-        view = view[view["Datas de reporte"].map(
-            lambda days: any(start <= day <= end for day in days)).astype(bool)]
+    if billing_range:
+        start, end = (pd.Timestamp(billing_range[0]), pd.Timestamp(billing_range[-1]))
+        billed = pd.to_datetime(view["DT FAT."], format="%d/%m/%Y", errors="coerce")
+        view = view[billed.between(start, end)]
     return view.sort_values(["Prioridade", "Inconsistências", "OP"],
                             ascending=[False, False, True])
 
@@ -671,10 +671,10 @@ def render_view():
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
     mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Sem divergência",
                                     "Sem referência nas bases"], key="fm_pmp_mode_v2")
-    report_range = c.date_input("Data de reporte", value=(), format="DD/MM/YYYY",
-                                key="fm_pmp_report_range",
-                                help="Filtra por dia ou intervalo de reporte no Relatório Geral.")
-    view = filter_orders(summary, query, mode, report_range)
+    billing_range = c.date_input("Data de faturamento", value=(), format="DD/MM/YYYY",
+                                key="fm_pmp_billing_range",
+                                help="Filtra por dia ou intervalo de faturamento no Plano Mestre.")
+    view = filter_orders(summary, query, mode, billing_range)
     cols = st.columns(4)
     for col, (label, field) in zip(cols, METRICS):
         col.metric(label, format_count(view[field].sum()))
@@ -684,8 +684,8 @@ def render_view():
         exports(view, details)
         return
     st.markdown(CARD_STYLE, unsafe_allow_html=True)
-    if st.session_state.get("fm_pmp_page_filters") != (query, mode, report_range, tokens):
-        st.session_state["fm_pmp_page_filters"] = (query, mode, report_range, tokens)
+    if st.session_state.get("fm_pmp_page_filters") != (query, mode, billing_range, tokens):
+        st.session_state["fm_pmp_page_filters"] = (query, mode, billing_range, tokens)
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
     render_cards(view, details, positions)
