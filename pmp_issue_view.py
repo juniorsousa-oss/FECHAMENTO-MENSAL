@@ -388,8 +388,8 @@ def source_controls(tokens=()):
 
 
 PAGE_SIZE = 12
-DETAIL_COLUMNS = ["Código", "Material", "Conferido (inferido)", "Baixado",
-                  "Diferença", "Inconsistência"]
+OP_TABLE_COLUMNS = ["Código", "Material", "Solicitado", "Separado",
+                    "Conferido", "Baixado", "Conclusão"]
 SUMMARY_COLUMNS = ["OP", "Cliente", "Descrição", "Data de reporte", "DT FAT.", "DT CARREGAMENTO",
                    "Dias parado pátio", "Itens totais", "Separados", "Conferidos",
                    "Baixados", "Inconsistências"]
@@ -439,10 +439,10 @@ def paged_orders(view, requested):
     return view.iloc[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], page, pages
 
 
-def card_status(row, hidden):
+def card_status(row):
     absent = row["Sem referência Geral"] or row["Sem referência OPS"]
     count = int(row["Inconsistências"])
-    if count and not hidden:
+    if count:
         noun = "divergência" if count == 1 else "divergências"
         return ("warning" if absent else "danger"), f"{count} {noun}"
     if absent:
@@ -462,25 +462,53 @@ def _toggle_card(op):
     st.session_state[OPEN_CARD] = None if st.session_state.get(OPEN_CARD) == op else op
 
 
-def lot_display(issues):
-    columns = ("Lote", "Conferido no lote", "Baixado no lote",
-               "Falta no lote", "Excesso no lote")
-    result = []
+def _format_quantity(value):
+    return f"{value:,.6f}".rstrip("0").rstrip(".").translate(str.maketrans(".,", ",."))
+
+
+def issue_conclusion(issue, has_ops):
+    label = str(issue["Inconsistência"]) if has_ops else "Baixa não apurada"
+    delta = issue["Diferença"]
+    if has_ops and pd.notna(delta):
+        label += f" ({_format_quantity(abs(delta))})"
+    lots = issue.get("Detalhes por lote")
+    note = issue.get("Nota de lote")
+    chunks = []
+    if isinstance(lots, tuple):
+        for lot, _, _, missing, excess in lots:
+            if missing is not None and missing > float(EPS):
+                chunks.append(f"Lote {lot}: falta {_format_quantity(missing)}")
+            elif excess is not None and excess > float(EPS):
+                chunks.append(f"Lote {lot}: excesso {_format_quantity(excess)}")
+            elif len(lots) == 1 or missing is None:
+                chunks.append(f"Lote {lot}")
+    if not chunks and pd.notna(issue.get("Lotes OPS")) and issue.get("Lotes OPS"):
+        chunks.append(f"Lote(s) OPS: {issue['Lotes OPS']}")
+    if isinstance(note, str) and note and note not in label:
+        chunks.append(note)
+    return " · ".join([label, *chunks])
+
+
+def order_issue_table(rows, has_ops):
+    needs_review = (rows["Diferença"].abs().gt(float(EPS)).fillna(False)
+                    | rows["Inconsistência"].eq("Baixa sem referência no Geral"))
+    issues = rows.loc[needs_review]
+    records = []
     for _, issue in issues.iterrows():
-        lots = issue.get("Detalhes por lote")
-        note = issue.get("Nota de lote")
-        if not isinstance(lots, tuple):
-            lots = ()
-        for record in lots or (("Não informado", None, None, None, None),):
-            result.append({"Código": issue["Código"], **dict(zip(columns, record)),
-                           "Observação": note if isinstance(note, str) else ""})
-    return pd.DataFrame(result)
+        records.append({
+            "Código": issue["Código"], "Material": issue.get("Material"),
+            "Solicitado": issue.get("Necessário"),
+            "Separado": issue.get("Atendido"),
+            "Conferido": issue.get("Conferido (inferido)"),
+            "Baixado": issue["Baixado"] if has_ops else None,
+            "Conclusão": issue_conclusion(issue, has_ops),
+        })
+    return pd.DataFrame(records, columns=OP_TABLE_COLUMNS)
 
 
-def render_card(row, details, positions, hide_unreferenced):
+def render_card(row, details, positions):
     op = row["OP"]
-    hidden = hide_unreferenced and row["Sem referência OPS"]
-    status, badge = card_status(row, hidden)
+    status, badge = card_status(row)
     is_open = st.session_state.get(OPEN_CARD) == op
     with st.container(border=True):
         counters = "".join(
@@ -510,35 +538,27 @@ def render_card(row, details, positions, hide_unreferenced):
         dates = row.get("Datas de reporte", ())
         if len(dates) > 1:
             st.caption("Datas de reporte registradas: " + ", ".join(map(display_day, dates)))
-        if row["Sem referência Geral"]:
-            st.warning("OP sem referência no Relatório Geral.")
-        if row["Sem referência OPS"]:
-            st.warning("OP sem referência no relatório de OPs. Isso não confirma baixa zerada.")
         rows = details.iloc[positions.get(op, [])]
-        if hidden:
-            st.caption("As diferenças sem referência no OPS estão ocultas pelo filtro.")
-        elif not (issues := differences(rows)).empty:
-            st.markdown("**Produtos com inconsistência**")
-            st.dataframe(issues[DETAIL_COLUMNS], hide_index=True, height=280,
-                         use_container_width=True)
-            if "Detalhes por lote" in issues:
-                st.markdown("**Conferência por lote**")
-                st.dataframe(lot_display(issues), hide_index=True, height=245,
-                             use_container_width=True)
-        elif not row["Sem referência Geral"] and not row["Sem referência OPS"]:
+        table = order_issue_table(rows, not row["Sem referência OPS"])
+        if not table.empty:
+            st.dataframe(table, hide_index=True, height=310, use_container_width=True,
+                         column_config={
+                             "Material": st.column_config.TextColumn(width="medium"),
+                             "Conclusão": st.column_config.TextColumn(width="large"),
+                         })
+        elif row["Sem referência Geral"] or row["Sem referência OPS"]:
+            missing = " e ".join(
+                name for absent, name in (
+                    (row["Sem referência Geral"], "Relatório Geral"),
+                    (row["Sem referência OPS"], "Relatório de OPs"),
+                ) if absent
+            )
+            st.warning(f"Sem referência no {missing}.")
+        else:
             st.info("Nenhuma diferença entre conferido e baixado.")
-        unmatched = rows.loc[rows["Inconsistência"].eq("Baixa sem referência no Geral")]
-        if not unmatched.empty:
-            st.markdown("**Baixas de materiais sem referência no Geral**")
-            st.dataframe(unmatched[["Código", "Baixado", "Lotes OPS"]], hide_index=True,
-                         height=170, use_container_width=True)
-        if not rows.empty and st.checkbox("Mostrar todos os materiais desta OP",
-                                         key=f"fm_pmp_materials_{op}"):
-            st.dataframe(rows[DETAIL_COLUMNS + ["Necessário", "Atendido", "Lotes Geral", "Lotes OPS"]],
-                         hide_index=True, height=280, use_container_width=True)
 
 
-def exports(view, details, only):
+def exports(view, details):
     options = {"Resumo das OPs": "conferencia_pmp.csv",
                "Inconsistências de quantidade": "inconsistencias_conferido_baixado.csv"}
     with st.expander("Exportar relatório"):
@@ -549,8 +569,7 @@ def exports(view, details, only):
                 table["Data de reporte"] = table["Data de reporte"].map(
                     lambda day: display_day(day) if day else "")
             else:
-                eligible = view.loc[~view["Sem referência OPS"], "OP"] if only else view["OP"]
-                rows = details.loc[details["OP"].isin(eligible)]
+                rows = details.loc[details["OP"].isin(view["OP"])]
                 filtered = differences(rows)
                 table = filtered[["OP", "Código", "Material", "Necessário", "Atendido",
                                   "Conferido (inferido)", "Baixado", "Diferença",
@@ -575,6 +594,7 @@ CARD_STYLE = """
 .fm-op-danger{background:#fff0ec;color:#942e23}
 .fm-op-warning{background:#fff3d1;color:#745100}
 .fm-op-ok{background:#e7f6ed;color:#215e46}
+.fm-op-page{text-align:center;font-size:.85rem}
 .fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 .5rem}
 .fm-op-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
 .fm-op-counts span{border-top:1px solid #869ab34a;padding:.38rem 0 .05rem}
@@ -584,13 +604,30 @@ CARD_STYLE = """
 """
 
 
+def change_page(page):
+    st.session_state["fm_pmp_page"] = page
+    st.session_state[OPEN_CARD] = None
+
+
 @st.fragment
-def render_cards(cards, details, positions, only):
-    # Reutiliza a transição local do shell, sem redesenhar filtros ou refazer
-    # a leitura da Central quando um usuário abre/recolhe o card.
+def render_cards(view, details, positions):
+    # Ações dos cards e da paginação não reconsultam a Central.
+    cards, page, pages = paged_orders(view, st.session_state.get("fm_pmp_page", 1))
     with st.container(key="fm_issue_accordion"):
         for _, row in cards.iterrows():
-            render_card(row, details, positions, only)
+            render_card(row, details, positions)
+        with st.container(key="fm_issue_pager"):
+            prev, label, nxt = st.columns([1, 4, 1], vertical_alignment="center")
+            prev.button("‹", key="fm_pmp_previous", help="Página anterior",
+                        disabled=page <= 1, on_click=change_page, args=(page - 1,),
+                        use_container_width=True)
+            label.markdown(f'<div class="fm-op-page">Página <strong>{page}/{pages}</strong>'
+                           f' · OPs {(page - 1) * PAGE_SIZE + 1} a '
+                           f'{(page - 1) * PAGE_SIZE + len(cards)} de {len(view)}</div>',
+                           unsafe_allow_html=True)
+            nxt.button("›", key="fm_pmp_next", help="Próxima página",
+                       disabled=page >= pages, on_click=change_page, args=(page + 1,),
+                       use_container_width=True)
         active = escape(str(st.session_state.get(OPEN_CARD) or ""), quote=True)
         st.html(f'<span class="setta-ready-marker" data-setta-op-pronta="{active}"></span>')
 
@@ -635,26 +672,16 @@ def render():
     cols = st.columns(4)
     for col, (label, field) in zip(cols, METRICS):
         col.metric(label, format_count(view[field].sum()))
-    only = st.checkbox("Ocultar diferenças de OPs sem referência no OPS", key="fm_pmp_hide_missing")
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
         source_controls(tokens)
-        exports(view, details, only)
+        exports(view, details)
         return
     st.markdown(CARD_STYLE, unsafe_allow_html=True)
-    _, _, total_pages = paged_orders(view, 1)
     if st.session_state.get("fm_pmp_page_filters") != (query, mode, report_range, tokens):
         st.session_state["fm_pmp_page_filters"] = (query, mode, report_range, tokens)
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
-    if total_pages > 1:
-        requested = st.number_input("Página de OPs", min_value=1, max_value=total_pages, step=1,
-                                    key="fm_pmp_page")
-    else:
-        requested = 1
-    cards, page, _ = paged_orders(view, requested)
-    st.caption(f"OPs {(page - 1) * PAGE_SIZE + 1} a "
-               f"{(page - 1) * PAGE_SIZE + len(cards)} de {len(view)} · página {page}/{total_pages}")
-    render_cards(cards, details, positions, only)
+    render_cards(view, details, positions)
     source_controls(tokens)
-    exports(view, details, only)
+    exports(view, details)
