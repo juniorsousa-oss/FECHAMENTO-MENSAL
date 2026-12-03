@@ -225,12 +225,18 @@ general=[
 amounts={("123","00000001"):D(3),("456","00000001"):D(3)}
 lots={("123","00000001"):{"0011":D(3)},("456","00000001"):{"0022":D(3)}}
 snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots))
-with patch.object(p,"source_controls",return_value={}), patch.object(p,"states",return_value=()), patch.object(p,"load",return_value=snap):
+with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap):
  p.render()
 '''
         app = AppTest.from_string(program).run()
         self.assertFalse(app.exception)
         self.assertEqual(len(app.dataframe), 0)
+        self.assertFalse(app.radio)
+        self.assertEqual([x.label for x in app.get("expander")],
+                         ["Atualizar bases", "Exportar relatório"])
+        self.assertTrue(any("Relatório de OPs V7" in x.value
+                            for x in app.get("expander")[0].caption))
+        self.assertFalse(any("TES" in x.value for x in app.caption))
         app.date_input(key="fm_pmp_report_range").set_value((date(2026,11,29),date(2026,11,29))).run()
         self.assertFalse(app.exception)
         self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
@@ -240,3 +246,12 @@ with patch.object(p,"source_controls",return_value={}), patch.object(p,"states",
         self.assertFalse(app.exception)
         self.assertEqual(app.dataframe[1].value["Lote"].tolist(), ["0011"])
         self.assertEqual(app.dataframe[1].value["Falta no lote"].tolist(), [2.0])
+
+        app.button(key="fm_pmp_prepare_export").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.get("download_button")), 1)
+        app.text_input(key="fm_pmp_query").set_value("inexistente").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Nenhuma OP" in x.value for x in app.info))
+        self.assertEqual([x.label for x in app.get("expander")],
+                         ["Atualizar bases", "Exportar relatório"])
