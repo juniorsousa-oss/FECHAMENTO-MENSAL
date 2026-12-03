@@ -39,6 +39,7 @@ ITEM_COLUMNS = (
     ("Lote", "Lote", 12, "@"), ("UM", "Unidade", 7, "@"),
     ("Falta baixar", "Falta baixar", 11, QUANTITY),
     ("Baixa a maior", "Baixa a maior", 12, QUANTITY),
+    ("Qtd. a validar", "Qtd. a validar", 13, QUANTITY),
     ("Conclusão", "Conclusão", 47, "@"),
 )
 ACTIONS = ("Falta baixar", "Baixa a maior", "Validar antes", "Separar/conferir")
@@ -149,43 +150,67 @@ def _item_rows(source, *, has_ops, stale_ops=False):
     excess = [(lot, gap) for lot, _, _, _, gap in lots if lot and gap is not None and gap > EPS]
     base = {key: source.get(key) for key in ("OP", "Código", "Material", "Unidade")}
 
-    def line(action, conclusion, lot=None, amount=None):
+    refs = tuple(dict.fromkeys(
+        lot.strip() for field in ("Lotes Geral", "Lotes OPS")
+        for lot in _as_text(source.get(field)).split(",") if lot.strip()
+    ))
+    known_lots = ", ".join(refs) or None
+
+    def line(action, conclusion, lot=None, amount=None, review=None):
         return {**base, "Ação": action, "Lote": lot, "Conclusão": conclusion,
-                action: amount}
+                "Qtd. a validar": review, action: amount}
+
+    def mixed_review(prefix):
+        net = _format_quantity(abs(delta))
+        check = f"{prefix} no total: {net}. Validar antes de lançar."
+        return [
+            line("Validar antes", f"Falta no lote pela base. {check}", lot, review=q)
+            for lot, q in missing
+        ] + [
+            line("Validar antes", f"Baixa a maior no lote pela base. {check}", lot, review=q)
+            for lot, q in excess
+        ]
 
     if stale_ops:
         return ([line("Validar antes", "Reconferir a OP com a versão mais recente do OPS.")]
                 if _item_rows(source, has_ops=has_ops) else [])
     if not _as_text(source.get("Código")):
-        return [line("Validar antes", "Material sem código. Não lançar.")]
+        return [line("Validar antes", "Material sem código. Não lançar.", known_lots, review=checked)]
     if not has_ops:
-        return [line("Validar antes", "OP sem referência no OPS. Não lançar.")]
+        return [line("Validar antes", "OP sem referência no OPS. Não lançar.", known_lots, review=checked)]
     if reason == "Baixa sem referência no Geral":
-        q = f" ({_format_quantity(issued)})" if issued is not None else ""
-        return [line("Validar antes", f"Baixa{q} sem referência no Geral. Não lançar.")]
+        return [line("Validar antes", "Baixa sem referência no Geral. Não lançar.",
+                     known_lots, review=issued)]
     if delta is None and (reason or outcome not in ("", "Regularizado") and not pending):
-        return [line("Validar antes", "Sem quantidade de referência confiável. Não lançar.")]
+        return [line("Validar antes", "Sem quantidade de referência confiável. Não lançar.", known_lots, review=issued)]
     if delta is not None and delta > EPS:
         gap = _format_quantity(delta)
+        if missing and excess and all(m is not None and x is not None for _, _, _, m, x in lots):
+            return mixed_review("Falta")
         if issued is None or checked is None or issued < -EPS or abs(checked - issued - delta) > EPS or excess or not missing or any(
             m is None or x is None for _, _, _, m, x in lots
         ) or abs(sum(q for _, q in missing) - delta) > EPS:
-            return [line("Validar antes", f"Falta líquida: {gap}. Conferir lotes ou estornos antes de lançar.")]
+            return [line("Validar antes", f"Falta líquida: {gap}. Conferir lotes ou estornos antes de lançar.",
+                         known_lots, review=delta)]
         return [line("Falta baixar", "Conferir saldo no MES antes de lançar.", lot, q)
                 for lot, q in missing]
     if delta is not None and delta < -EPS:
         extra = -delta
+        if missing and excess and all(m is not None and x is not None for _, _, _, m, x in lots):
+            return mixed_review("Baixa a maior")
         if missing and excess:
-            return [line("Baixa a maior", "Revisar os lotes. Não lançar nova baixa.", amount=extra)]
+            return [line("Validar antes", "Há falta e excesso em lotes diferentes. Não lançar.",
+                         known_lots, review=extra)]
         detail = ("Possível duplicidade. Conferir estorno." if "duplicidade" in observation.casefold()
                   else "Conferir lançamento e estorno. Não baixar novamente.")
         if excess and abs(sum(q for _, q in excess) - extra) <= EPS:
             return [line("Baixa a maior", detail, lot, q) for lot, q in excess]
-        return [line("Baixa a maior", detail, amount=extra)]
+        return [line("Baixa a maior", detail, known_lots, amount=extra)]
     if pending:
-        return [line("Separar/conferir", pending + ". Ainda não é baixa.")]
+        return [line("Separar/conferir", pending + ". Ainda não é baixa.", known_lots)]
     if observation:
-        return [line("Validar antes", "Quantidade bate; conferir a troca de lote. Não lançar.")]
+        return [line("Validar antes", "Quantidade bate; conferir a troca de lote. Não lançar.",
+                     known_lots, review=checked)]
     return []
 
 
