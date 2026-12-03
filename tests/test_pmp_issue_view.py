@@ -236,7 +236,7 @@ general=[
 amounts={("123","00000001"):D(3),("456","00000001"):D(3)}
 lots={("123","00000001"):{"0011":D(3)},("456","00000001"):{"0022":D(3)}}
 snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots,{"123":D("21.20"),"456":D("31.60")}))
-with patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap), patch.object(p,"catalog_prices",return_value=(None,{})):
+with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], "ok": True, "files": {}} if job else None), patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap), patch.object(p,"catalog_prices",return_value=(None,{})):
  p.render()
 '''
         app = AppTest.from_string(program).run()

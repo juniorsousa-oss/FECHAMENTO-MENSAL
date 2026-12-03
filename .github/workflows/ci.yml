@@ -38,6 +38,7 @@ on:
       - 'lot_conference.py'
       - 'ops_lot_source.py'
       - 'issue_check_ui.py'
+      - 'pmp_browser_sources.py'
       - 'pmp_issue_view.py'
       - 'ops_conferencia_export.py'
       - 'manual_issue_candidates.py'
@@ -100,6 +101,7 @@ jobs:
       - name: Validar evidências, classificação e download Excel das OPs
         run: |
           python -m unittest discover -s tests -p 'test_pmp_issue_review.py'
+          python -m unittest discover -s tests -p 'test_pmp_browser_sources.py'
           python -m unittest discover -s tests -p 'test_ops_conferencia_export.py'
       - name: Validar integração FOR001 Plano Mestre
         run: python -m unittest discover -s tests -p 'test_master_plan.py'
