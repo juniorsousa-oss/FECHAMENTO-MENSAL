@@ -4,8 +4,10 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from html import escape
 from math import ceil
+from uuid import uuid4
 
 import pandas as pd
+import pmp_browser_sources as browser
 import streamlit as st
 
 import central_fechamento_data as central
@@ -489,8 +491,53 @@ MANUAL_KEY = "fm_pmp_manual_sources"
 GEN_KEY = "fm_pmp_upload_generation"
 
 
+BROWSER_JOB = "fm_pmp_browser_job"
+BROWSER_READY = "fm_pmp_browser_ready"
+
+
+def request_browser_action(action, *, files=None, staged=None):
+    st.session_state[BROWSER_JOB] = {
+        "command": {"id": uuid4().hex, "action": action, "files": files or {}},
+        "staged": staged or {},
+    }
+
+
+def sync_browser_storage():
+    if not st.session_state.get(BROWSER_READY) and BROWSER_JOB not in st.session_state:
+        request_browser_action("restore")
+    job = st.session_state.get(BROWSER_JOB)
+    receipt = browser.mount(job["command"] if job else None)
+    if not job or not receipt or receipt.get("id") != job["command"]["id"]:
+        return
+    action = job["command"]["action"]
+    st.session_state.pop(BROWSER_JOB, None)
+    st.session_state[BROWSER_READY] = True
+    try:
+        if not receipt.get("ok"):
+            raise ValueError("Armazenamento indisponível ou limite de espaço atingido.")
+        if action == "restore":
+            stage = browser.restore_files(receipt.get("files") or {}, parse_payload)
+        elif action == "save":
+            stage = {**st.session_state.get(MANUAL_KEY, {}), **job["staged"]}
+        else:
+            stage = {}
+        st.session_state[MANUAL_KEY] = stage
+        st.session_state.pop("fm_pmp_manual_snapshot", None)
+        st.session_state[GEN_KEY] = st.session_state.get(GEN_KEY, 0) + 1
+        if action == "save":
+            st.session_state["fm_pmp_upload_notice"] = "Bases salvas neste navegador e aplicadas à reconferência."
+        elif action == "clear":
+            st.session_state["fm_pmp_upload_notice"] = "Bases manuais removidas deste navegador."
+    except Exception as exc:
+        st.session_state["fm_pmp_upload_error"] = (
+            ("Não foi possível recuperar a cópia local. " if action == "restore" else
+             "A cópia local não foi alterada. ") + str(exc)
+        )
+
+
 def source_controls(tokens=(), price_token=None):
     manual = st.session_state.get(MANUAL_KEY, {})
+    pending = bool(st.session_state.get(BROWSER_JOB))
     with st.expander("Atualizar bases"):
         for key, version, updated in tokens:
             st.caption(f"{LABELS[key]} V{version} · {central.format_dt(updated)}")
@@ -500,46 +547,38 @@ def source_controls(tokens=(), price_token=None):
         else:
             st.caption("Cadastros · preço de compra indisponível.")
         for key, entry in manual.items():
-            st.caption(f"{LABELS[key]} · MANUAL: {entry['name']}")
-        st.caption("O envio manual vale apenas nesta sessão. As bases da Central não são alteradas.")
+            st.caption(f"{LABELS[key]} · SALVO NESTE NAVEGADOR: {entry['name']}")
+        st.caption("Arquivos manuais permanecem após recarregar neste navegador. "
+                   "Para todos os dispositivos, publique a base no Monitor de APIs.")
+        if pending:
+            st.info("Aguardando a confirmação da cópia no navegador…")
         generation = st.session_state.get(GEN_KEY, 0)
         with st.form("fm_pmp_upload_form"):
             uploads = {key: st.file_uploader(LABELS[key], type=["xlsx", "xltx"],
                                            key=f"fm_pmp_upload_{key}_{generation}")
                        for key in KEYS}
-            apply = st.form_submit_button("APLICAR BASES E RECONFERIR", type="primary")
+            apply = st.form_submit_button("APLICAR BASES E RECONFERIR", type="primary", disabled=pending)
         if apply:
             try:
-                if not any(f is not None for f in uploads.values()):
-                    raise ValueError("Selecione ao menos um arquivo atualizado.")
-                staged = dict(manual)
                 with st.spinner("Validando os arquivos enviados..."):
-                    for key, file in uploads.items():
-                        if file is not None:
-                            parsed = parse_payload(key, {"normalized": False, "raw": file.getvalue()})
-                            staged[key] = {"name": file.name, "data": parsed}
-                st.session_state[MANUAL_KEY] = staged
-                st.session_state.pop("fm_pmp_manual_snapshot", None)
-                st.session_state[GEN_KEY] = generation + 1
-                st.session_state["fm_pmp_upload_notice"] = "Bases validadas e aplicadas à reconferência."
-                st.rerun()
+                    files, staged = browser.pack_uploaded(uploads, parse_payload)
             except Exception as exc:
                 st.error("Nenhuma base manual foi substituída: " + str(exc))
-        for key, entry in manual.items():
-            st.caption(f"{LABELS[key]} · MANUAL · {entry['name']}")
+            else:
+                request_browser_action("save", files=files, staged=staged)
+                st.rerun()
         a, b = st.columns(2)
-        if a.button("RELER BASES DA CENTRAL", key="fm_pmp_refresh"):
+        if a.button("RELER BASES DA CENTRAL", key="fm_pmp_refresh", disabled=pending):
             load_central.clear()
             load.clear()
             st.session_state.pop("fm_pmp_manual_snapshot", None)
             st.rerun()
-        if b.button("RESTAURAR BASES DA CENTRAL", key="fm_pmp_reset", disabled=not bool(manual)):
-            st.session_state.pop(MANUAL_KEY, None)
-            st.session_state[GEN_KEY] = generation + 1
-            load_central.clear()
-            load.clear()
-            st.session_state.pop("fm_pmp_manual_snapshot", None)
+        if b.button("RESTAURAR BASES DA CENTRAL", key="fm_pmp_reset", disabled=pending):
+            request_browser_action("clear")
             st.rerun()
+    error = st.session_state.pop("fm_pmp_upload_error", None)
+    if error:
+        st.error(error)
     notice = st.session_state.pop("fm_pmp_upload_notice", None)
     if notice:
         st.success(notice)
@@ -868,6 +907,10 @@ def render():
 
 
 def render_view():
+    sync_browser_storage()
+    if not st.session_state.get(BROWSER_READY):
+        st.caption("Verificando se há bases salvas neste navegador…")
+        return
     manual = st.session_state.get(MANUAL_KEY, {})
     tokens = ()
     price_token = None

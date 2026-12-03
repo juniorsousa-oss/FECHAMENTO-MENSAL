@@ -438,7 +438,7 @@ class IssueCheckUITests(unittest.TestCase):
 from unittest.mock import patch
 import issue_check_ui as ui
 import pmp_issue_view as pmp
-with patch.object(ui, "_ops_meta", return_value={}), patch.object(ui, "_states", return_value={"relatorio_geral": {"available": False, "status": "ERRO"}}), patch.object(pmp.central, "api_call", return_value={"data": {"sources": []}}):
+with patch.object(pmp.browser, "mount", side_effect=lambda job: {"id": job["id"], "ok": True, "files": {}} if job else None), patch.object(ui, "_ops_meta", return_value={}), patch.object(ui, "_states", return_value={"relatorio_geral": {"available": False, "status": "ERRO"}}), patch.object(pmp.central, "api_call", return_value={"data": {"sources": []}}):
     ui.render_issue_check()
 '''
         app = AppTest.from_string(program, default_timeout=10).run()
