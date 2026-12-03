@@ -1,6 +1,6 @@
 """Conferência gerencial por OP + material, com universo definido pelo PMP."""
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from html import escape
 from math import ceil
@@ -69,7 +69,7 @@ def parse_ops(rows):
     columns = {}
     amounts = defaultdict(Decimal)
     seen = set()
-    lots = defaultdict(set)
+    lots = defaultdict(dict)
     for sheet, line, cells, epoch in rows:
         header = ops_lot_source._detect_header(cells)
         if header is not None:
@@ -97,32 +97,69 @@ def parse_ops(rows):
         qty = mv.decimal(raw_qty)
         amounts[op, code] += qty
         lot = ops_lot_source.lot(cells.get(col["lote"]))
-        if lot:
-            lots[op, code].add(lot)
+        if qty:
+            by_lot = lots[op, code]
+            by_lot[lot] = by_lot.get(lot, ZERO) + qty
     if not columns or not seen:
         raise ValueError("OPS sem cabeçalho ou movimentos válidos.")
     return amounts, seen, lots
 
 
+def report_day(value):
+    """Data do reporte do MES, sem substituir por emissão, baixa ou conferência."""
+    return date.fromisoformat(str(value)[:10]).isoformat() if value else ""
+
+
+def lot_evidence(confirmed, issued, has_ops):
+    """Não rateia quantidade sem lote ou atribui baixas de um lote a outro."""
+    ambiguous = "" in confirmed or "" in issued
+    result = []
+    for lot in sorted(set(confirmed) | set(issued), key=lambda lot: (not bool(lot), lot)):
+        checked = confirmed.get(lot, ZERO)
+        lowered = issued.get(lot, ZERO)
+        delta = checked - lowered
+        reliable = bool(lot) and has_ops and not ambiguous
+        result.append((lot or "Não informado", float(checked),
+                       float(lowered) if has_ops else None,
+                       float(max(delta, ZERO)) if reliable else None,
+                       float(max(-delta, ZERO)) if reliable else None))
+    if not has_ops:
+        note = "OP sem referência no OPS; falta por lote não apurada."
+    elif ambiguous or not result:
+        note = "Quantidade sem lote identificado; falta por lote não apurada."
+    else:
+        note = ""
+    return tuple(result), note
+
+
 def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
     demand = defaultdict(dict)
+    report_days = defaultdict(set)
     for r in general:
         op, code = r["op"], r["codigo"]
         if op not in plan:
             continue
+        if day := report_day(r.get('reporte')):
+            report_days[op].add(day)
         key = code or f"SEM_CODIGO_{r['linha_origem']}"
         item = demand[op].setdefault(key, {
             "codigo": code, "descricao": r.get("descricao", ""),
             "necessaria": ZERO, "atendida": ZERO, "conferida": ZERO, "lotes": set(),
+            "conferidos_por_lote": {},
         })
         needed = r["necessaria"]
         attended = r["atendida"]
         item["necessaria"] += needed
         item["atendida"] += attended
+        lot = ops_lot_source.lot(r.get("lote"))
         if r.get("conferencia"):
-            item["conferida"] += min(needed, attended)
-        if r.get("lote"):
-            item["lotes"].add(r["lote"])
+            verified = min(needed, attended)
+            item["conferida"] += verified
+            if verified:
+                by_lot = item["conferidos_por_lote"]
+                by_lot[lot] = by_lot.get(lot, ZERO) + verified
+        if lot:
+            item["lotes"].add(lot)
     only_ops = defaultdict(set)
     for op, code in amounts:
         if op in plan and code not in demand.get(op, {}):
@@ -174,8 +211,13 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
                     flags.append("Quantidade baixada negativa")
             difference = checked - qty
             discrepancy = ""
+            issued_lots = ops_lots.get((op, key), {})
+            lot_rows, lot_note = (), ""
             if valid and abs(difference) > EPS:
                 discrepancies += 1
+                lot_rows, lot_note = lot_evidence(
+                    r["conferidos_por_lote"], issued_lots, op in ops_seen,
+                )
                 discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima da conferência")
                 if op not in ops_seen:
                     discrepancy += " · OP sem referência no OPS"
@@ -188,7 +230,8 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
                 "Inconsistência": discrepancy,
                 "Pendente baixa": float(max(need-qty, ZERO)) if confirmed else None,
                 "Lotes Geral": ", ".join(sorted(r["lotes"])),
-                "Lotes OPS": ", ".join(sorted(ops_lots.get((op, key), set()))),
+                "Lotes OPS": ", ".join(sorted(lot for lot in issued_lots if lot)),
+                "Detalhes por lote": lot_rows, "Nota de lote": lot_note,
                 "Resultado": " | ".join(flags) or "Regularizado",
             })
         for code in sorted(only_ops[op]):
@@ -197,14 +240,16 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
                 continue
             alerts.add("Baixa sem referência no Geral")
             details.append({"OP": op, "Código": code, "Baixado": float(qty),
-                            "Lotes OPS": ", ".join(sorted(ops_lots.get((op, code), set()))),
+                            "Lotes OPS": ", ".join(sorted(lot for lot in ops_lots.get((op, code), {}) if lot)),
                             "Inconsistência": "Baixa sem referência no Geral",
                             "Resultado": "Baixa sem referência no Geral"})
+        dates = tuple(sorted(report_days.get(op, ())))
         shipped = any(context[k] != "NI" for k in ("faturamento", "carregamento"))
         summary.append({
             "OP": op, "Cliente": context["cliente"], "Descrição": context["descricao"],
             "DT FAT.": context["faturamento"], "DT CARREGAMENTO": context["carregamento"],
             "Dias parado pátio": context["patio"],
+            "Data de reporte": dates[-1] if dates else "", "Datas de reporte": dates,
             "Itens totais": total if total else None,
             "Separados": sep if total else None, "Conferidos": conf if total else None,
             "Baixados": low if total else None, "% baixa": round(100*low/total, 2) if total else None,
@@ -220,7 +265,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots):
     return pd.DataFrame(summary), pd.DataFrame(details, columns=[
         "OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
         "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
-        "Lotes OPS", "Resultado",
+        "Lotes OPS", "Detalhes por lote", "Nota de lote", "Resultado",
     ])
 
 
@@ -342,7 +387,7 @@ def source_controls():
 PAGE_SIZE = 12
 DETAIL_COLUMNS = ["Código", "Material", "Conferido (inferido)", "Baixado",
                   "Diferença", "Inconsistência"]
-SUMMARY_COLUMNS = ["OP", "Cliente", "Descrição", "DT FAT.", "DT CARREGAMENTO",
+SUMMARY_COLUMNS = ["OP", "Cliente", "Descrição", "Data de reporte", "DT FAT.", "DT CARREGAMENTO",
                    "Dias parado pátio", "Itens totais", "Separados", "Conferidos",
                    "Baixados", "Inconsistências"]
 METRICS = (("Solicitados", "Itens totais"), ("Separados", "Separados"),
@@ -360,7 +405,11 @@ def differences(rows):
     return rows.loc[rows["Diferença"].abs().gt(float(EPS)).fillna(False)]
 
 
-def filter_orders(summary, query, mode):
+def display_day(value):
+    return date.fromisoformat(value).strftime("%d/%m/%Y") if value else "Não informada"
+
+
+def filter_orders(summary, query, mode, report_range=()):
     view = summary
     if query:
         match = summary[["OP", "Cliente", "Descrição"]].astype(str).apply(
@@ -373,6 +422,10 @@ def filter_orders(summary, query, mode):
         view = view[(view["Inconsistências"] == 0) & ~absent]
     elif mode == "Sem referência nas bases":
         view = view[absent]
+    if report_range:
+        start, end = report_range[0].isoformat(), report_range[-1].isoformat()
+        view = view[view["Datas de reporte"].map(
+            lambda days: any(start <= day <= end for day in days)).astype(bool)]
     return view.sort_values(["Prioridade", "Inconsistências", "OP"],
                             ascending=[False, False, True])
 
@@ -406,6 +459,21 @@ def _toggle_card(op):
     st.session_state[OPEN_CARD] = None if st.session_state.get(OPEN_CARD) == op else op
 
 
+def lot_display(issues):
+    columns = ("Lote", "Conferido no lote", "Baixado no lote",
+               "Falta no lote", "Excesso no lote")
+    result = []
+    for _, issue in issues.iterrows():
+        lots = issue.get("Detalhes por lote")
+        note = issue.get("Nota de lote")
+        if not isinstance(lots, tuple):
+            lots = ()
+        for record in lots or (("Não informado", None, None, None, None),):
+            result.append({"Código": issue["Código"], **dict(zip(columns, record)),
+                           "Observação": note if isinstance(note, str) else ""})
+    return pd.DataFrame(result)
+
+
 def render_card(row, details, positions, hide_unreferenced):
     op = row["OP"]
     hidden = hide_unreferenced and row["Sem referência OPS"]
@@ -422,6 +490,8 @@ def render_card(row, details, positions, hide_unreferenced):
             f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span></div>'
             f'<div class="fm-op-client">{escape(plain(row["Cliente"]))} · '
             f'{escape(plain(row["Descrição"]))}</div>'
+            f'<div class="fm-op-report">Reporte: '
+            f'{escape(display_day(row.get("Data de reporte", "")))}</div>'
             f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
         )
         st.button(
@@ -433,6 +503,9 @@ def render_card(row, details, positions, hide_unreferenced):
         st.caption(f'Faturamento: {plain(row["DT FAT."])}  |  '
                    f'Carregamento: {plain(row["DT CARREGAMENTO"])}  |  '
                    f'Pátio (dias): {plain(row["Dias parado pátio"])}')
+        dates = row.get("Datas de reporte", ())
+        if len(dates) > 1:
+            st.caption("Datas de reporte registradas: " + ", ".join(map(display_day, dates)))
         if row["Sem referência Geral"]:
             st.warning("OP sem referência no Relatório Geral.")
         if row["Sem referência OPS"]:
@@ -444,6 +517,12 @@ def render_card(row, details, positions, hide_unreferenced):
             st.markdown("**Produtos com inconsistência**")
             st.dataframe(issues[DETAIL_COLUMNS], hide_index=True, height=280,
                          use_container_width=True)
+            if "Detalhes por lote" in issues:
+                st.markdown("**Conferência por lote**")
+                st.caption("Faltas e excessos por lote são separados. Excesso em outro lote "
+                           "não é atribuído a um lote faltante.")
+                st.dataframe(lot_display(issues), hide_index=True, height=245,
+                             use_container_width=True)
         elif not row["Sem referência Geral"] and not row["Sem referência OPS"]:
             st.info("Nenhuma diferença entre conferido e baixado.")
         unmatched = rows.loc[rows["Inconsistência"].eq("Baixa sem referência no Geral")]
@@ -464,12 +543,21 @@ def exports(view, details, only):
         selected = st.selectbox("Relatório", options, key="fm_pmp_export_kind")
         if st.button("Preparar CSV", key="fm_pmp_prepare_export"):
             if selected == "Resumo das OPs":
-                table = view[SUMMARY_COLUMNS].rename(columns={"Itens totais": "Solicitados"})
+                table = view[SUMMARY_COLUMNS].rename(columns={"Itens totais": "Solicitados"}).copy()
+                table["Data de reporte"] = table["Data de reporte"].map(
+                    lambda day: display_day(day) if day else "")
             else:
                 eligible = view.loc[~view["Sem referência OPS"], "OP"] if only else view["OP"]
                 rows = details.loc[details["OP"].isin(eligible)]
-                table = differences(rows)[["OP", "Código", "Material", "Necessário", "Atendido",
-                                           "Conferido (inferido)", "Baixado", "Diferença", "Inconsistência"]]
+                filtered = differences(rows)
+                table = filtered[["OP", "Código", "Material", "Necessário", "Atendido",
+                                  "Conferido (inferido)", "Baixado", "Diferença",
+                                  "Inconsistência", "Lotes Geral", "Lotes OPS", "Nota de lote"]].copy()
+                table["Data de reporte"] = table["OP"].map(view.set_index("OP")["Data de reporte"])
+                table["Falta por lote"] = filtered["Detalhes por lote"].map(
+                    lambda lots: "; ".join(
+                        f"{lot}: {missing:g}" for lot, _, _, missing, _ in lots
+                        if missing is not None and missing > float(EPS)))
             st.download_button("Baixar CSV", table.to_csv(
                 index=False, sep=";", decimal=",").encode("utf-8-sig"),
                 options[selected], "text/csv", key="fm_pmp_export_file", on_click="ignore")
@@ -485,6 +573,7 @@ CARD_STYLE = """
 .fm-op-danger{background:#fff0ec;color:#942e23}
 .fm-op-warning{background:#fff3d1;color:#745100}
 .fm-op-ok{background:#e7f6ed;color:#215e46}
+.fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 .5rem}
 .fm-op-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
 .fm-op-counts span{border-top:1px solid #869ab34a;padding:.38rem 0 .05rem}
 .fm-op-counts small{display:block;font-size:.73rem}
@@ -526,11 +615,14 @@ def render():
     st.caption(" | ".join(source_labels))
     st.caption("Conferência inferida pela data e pelo atendimento. "
                "Diferença = conferido − baixado. TES 010, 020 e 040 não entram na baixa.")
-    a, b = st.columns([2, 1])
+    a, b, c = st.columns([2, 1, 1])
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
     mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Sem divergência",
                                     "Sem referência nas bases"], key="fm_pmp_mode_v2")
-    view = filter_orders(summary, query, mode)
+    report_range = c.date_input("Data de reporte", value=(), format="DD/MM/YYYY",
+                                key="fm_pmp_report_range",
+                                help="Filtra por dia ou intervalo de reporte no Relatório Geral.")
+    view = filter_orders(summary, query, mode, report_range)
     cols = st.columns(4)
     for col, (label, field) in zip(cols, METRICS):
         col.metric(label, format_count(view[field].sum()))
@@ -541,8 +633,8 @@ def render():
         return
     st.markdown(CARD_STYLE, unsafe_allow_html=True)
     _, _, total_pages = paged_orders(view, 1)
-    if st.session_state.get("fm_pmp_page_filters") != (query, mode):
-        st.session_state["fm_pmp_page_filters"] = (query, mode)
+    if st.session_state.get("fm_pmp_page_filters") != (query, mode, report_range):
+        st.session_state["fm_pmp_page_filters"] = (query, mode, report_range)
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
     if total_pages > 1:
