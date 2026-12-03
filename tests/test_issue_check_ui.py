@@ -445,7 +445,11 @@ with patch.object(ui, "_ops_meta", return_value={}), patch.object(ui, "_states",
         self.assertFalse(app.exception)
         self.assertTrue(any("indisponível" in x.value for x in app.error))
         self.assertEqual(len(app.dataframe), 0)
-        app.radio(key="fm_issue_view_mode").set_value("Detalhada · lote e endereço").run()
+        self.assertFalse(app.radio)
+        app = AppTest.from_string(
+            program.replace("ui.render_issue_check()", "ui.render_issue_check(diagnostics=True)"),
+            default_timeout=10,
+        ).run()
         self.assertFalse(app.exception)
         self.assertTrue(any("indisponível" in x.value for x in app.error))
         self.assertEqual(len(app.dataframe), 0)

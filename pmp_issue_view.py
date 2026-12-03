@@ -18,6 +18,8 @@ ZERO = Decimal(0)
 EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
+# Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
+VIEW_SCHEMA = 2
 
 
 def parse_plan(matrix):
@@ -305,7 +307,7 @@ def parse_payload(key, payload):
 
 
 @st.cache_resource(max_entries=3, show_spinner=False)
-def load_central(key, version, updated):
+def load_central(key, version, updated, schema):
     payload, meta = central.download_preferred_source(key)
     actual = meta.get("source_version", meta.get("version"))
     if actual is None or int(actual) != version:
@@ -323,8 +325,8 @@ def load_central(key, version, updated):
 
 
 @st.cache_resource(max_entries=1, show_spinner=False)
-def load(tokens):
-    data = {key: load_central(key, version, updated) for key, version, updated in tokens}
+def load(tokens, schema):
+    data = {key: load_central(key, version, updated, schema) for key, version, updated in tokens}
     return prepare_view(calculate(*data["for001"], data["relatorio_geral"], *data["ops"]))
 
 
@@ -334,11 +336,14 @@ MANUAL_KEY = "fm_pmp_manual_sources"
 GEN_KEY = "fm_pmp_upload_generation"
 
 
-def source_controls():
+def source_controls(tokens=()):
     manual = st.session_state.get(MANUAL_KEY, {})
-    with st.expander("ATUALIZAR BASES PARA RECONFERÊNCIA"):
-        st.caption("Envie uma ou mais bases atualizadas. As demais continuam na versão vigente da Central. "
-                   "A substituição é integral apenas nesta sessão; não grava na Central.")
+    with st.expander("Atualizar bases"):
+        for key, version, updated in tokens:
+            st.caption(f"{LABELS[key]} V{version} · {central.format_dt(updated)}")
+        for key, entry in manual.items():
+            st.caption(f"{LABELS[key]} · MANUAL: {entry['name']}")
+        st.caption("O envio manual vale apenas nesta sessão. As bases da Central não são alteradas.")
         generation = st.session_state.get(GEN_KEY, 0)
         with st.form("fm_pmp_upload_form"):
             uploads = {key: st.file_uploader(LABELS[key], type=["xlsx", "xltx"],
@@ -380,8 +385,6 @@ def source_controls():
     notice = st.session_state.pop("fm_pmp_upload_notice", None)
     if notice:
         st.success(notice)
-    return st.session_state.get(MANUAL_KEY, {})
-
 
 
 PAGE_SIZE = 12
@@ -494,10 +497,11 @@ def render_card(row, details, positions, hide_unreferenced):
             f'{escape(display_day(row.get("Data de reporte", "")))}</div>'
             f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
         )
-        st.button(
-            f'{"▴ Recolher" if is_open else "▾ Ver inconsistências"} · OP {op}',
-            key=f"fm_pmp_expand_{op}", on_click=_toggle_card, args=(op,),
-        )
+        with st.container(key=f"fm_issue_select_{op}"):
+            st.button(
+                f'{"▴ Recolher" if is_open else "▾ Ver inconsistências"} · OP {op}',
+                key=f"fm_pmp_expand_{op}", on_click=_toggle_card, args=(op,),
+            )
         if not is_open:
             return
         st.caption(f'Faturamento: {plain(row["DT FAT."])}  |  '
@@ -519,8 +523,6 @@ def render_card(row, details, positions, hide_unreferenced):
                          use_container_width=True)
             if "Detalhes por lote" in issues:
                 st.markdown("**Conferência por lote**")
-                st.caption("Faltas e excessos por lote são separados. Excesso em outro lote "
-                           "não é atribuído a um lote faltante.")
                 st.dataframe(lot_display(issues), hide_index=True, height=245,
                              use_container_width=True)
         elif not row["Sem referência Geral"] and not row["Sem referência OPS"]:
@@ -539,7 +541,7 @@ def render_card(row, details, positions, hide_unreferenced):
 def exports(view, details, only):
     options = {"Resumo das OPs": "conferencia_pmp.csv",
                "Inconsistências de quantidade": "inconsistencias_conferido_baixado.csv"}
-    with st.expander("EXPORTAR CONFERÊNCIA"):
+    with st.expander("Exportar relatório"):
         selected = st.selectbox("Relatório", options, key="fm_pmp_export_kind")
         if st.button("Preparar CSV", key="fm_pmp_prepare_export"):
             if selected == "Resumo das OPs":
@@ -582,19 +584,31 @@ CARD_STYLE = """
 """
 
 
+@st.fragment
+def render_cards(cards, details, positions, only):
+    # Reutiliza a transição local do shell, sem redesenhar filtros ou refazer
+    # a leitura da Central quando um usuário abre/recolhe o card.
+    with st.container(key="fm_issue_accordion"):
+        for _, row in cards.iterrows():
+            render_card(row, details, positions, only)
+        active = escape(str(st.session_state.get(OPEN_CARD) or ""), quote=True)
+        st.html(f'<span class="setta-ready-marker" data-setta-op-pronta="{active}"></span>')
+
+
 def render():
-    st.markdown("#### CONFERÊNCIA DE BAIXAS POR OP")
-    manual = source_controls()
+    manual = st.session_state.get(MANUAL_KEY, {})
+    tokens = ()
     try:
         central_keys = tuple(key for key in KEYS if key not in manual)
         tokens = states(central_keys)
         with st.spinner("Conferindo as bases..."):
             if manual:
                 generation = st.session_state.get(GEN_KEY, 0)
-                stamp = (tokens, generation)
+                stamp = (tokens, generation, VIEW_SCHEMA)
                 snapshot = st.session_state.get("fm_pmp_manual_snapshot")
                 if snapshot is None or snapshot[0] != stamp:
-                    data = {key: load_central(key, version, updated) for key, version, updated in tokens}
+                    data = {key: load_central(key, version, updated, VIEW_SCHEMA)
+                            for key, version, updated in tokens}
                     data.update({key: entry["data"] for key, entry in manual.items()})
                     snapshot = (stamp, prepare_view(calculate(
                         *data["for001"], data["relatorio_geral"], *data["ops"])))
@@ -603,18 +617,13 @@ def render():
                     st.session_state["fm_pmp_manual_snapshot"] = snapshot
                 summary, details, positions = snapshot[1]
             else:
-                summary, details, positions = load(tokens)
+                summary, details, positions = load(tokens, VIEW_SCHEMA)
                 if states(central_keys) != tokens:
                     raise RuntimeError("Uma fonte mudou. Recarregue a tela.")
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
+        source_controls(tokens)
         return
-    source_labels = [f"{LABELS[key]} V{version} · {central.format_dt(updated)}"
-                     for key, version, updated in tokens]
-    source_labels += [f"{LABELS[key]} · MANUAL: {entry['name']}" for key, entry in manual.items()]
-    st.caption(" | ".join(source_labels))
-    st.caption("Conferência inferida pela data e pelo atendimento. "
-               "Diferença = conferido − baixado. TES 010, 020 e 040 não entram na baixa.")
     a, b, c = st.columns([2, 1, 1])
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
     mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Sem divergência",
@@ -627,14 +636,15 @@ def render():
     for col, (label, field) in zip(cols, METRICS):
         col.metric(label, format_count(view[field].sum()))
     only = st.checkbox("Ocultar diferenças de OPs sem referência no OPS", key="fm_pmp_hide_missing")
-    exports(view, details, only)
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
+        source_controls(tokens)
+        exports(view, details, only)
         return
     st.markdown(CARD_STYLE, unsafe_allow_html=True)
     _, _, total_pages = paged_orders(view, 1)
-    if st.session_state.get("fm_pmp_page_filters") != (query, mode, report_range):
-        st.session_state["fm_pmp_page_filters"] = (query, mode, report_range)
+    if st.session_state.get("fm_pmp_page_filters") != (query, mode, report_range, tokens):
+        st.session_state["fm_pmp_page_filters"] = (query, mode, report_range, tokens)
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
     if total_pages > 1:
@@ -645,5 +655,6 @@ def render():
     cards, page, _ = paged_orders(view, requested)
     st.caption(f"OPs {(page - 1) * PAGE_SIZE + 1} a "
                f"{(page - 1) * PAGE_SIZE + len(cards)} de {len(view)} · página {page}/{total_pages}")
-    for _, row in cards.iterrows():
-        render_card(row, details, positions, only)
+    render_cards(cards, details, positions, only)
+    source_controls(tokens)
+    exports(view, details, only)

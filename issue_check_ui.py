@@ -1650,13 +1650,9 @@ def render_ops_feeder():
 def render_issue_check(*, diagnostics: bool = False):
     if not diagnostics:
         _band()
-        view = st.radio("VISÃO DA CONFERÊNCIA",
-                        ("Por OP · Plano Mestre", "Detalhada · lote e endereço"),
-                        horizontal=True, key="fm_issue_view_mode")
-        if view == "Por OP · Plano Mestre":
-            import pmp_issue_view
-            pmp_issue_view.render()
-            return
+        import pmp_issue_view
+        pmp_issue_view.render()
+        return
     try:
         current_ops = _ops_meta()
     except Exception as exc:
