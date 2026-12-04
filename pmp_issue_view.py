@@ -1004,6 +1004,16 @@ CARD_STYLE = """
  font-size:clamp(1.05rem,2vw,1.6rem);white-space:normal;overflow-wrap:anywhere;
  font-variant-numeric:tabular-nums;
 }
+/* Só o total em reais fecha a faixa à direita; as quatro guias não mudam. */
+.st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetric"]{
+ padding-inline-end:0;text-align:right;
+}
+.st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetricLabel"]{
+ width:100%;justify-content:flex-end;
+}
+.st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetricValue"]{
+ width:100%;text-align:right;justify-content:flex-end;
+}
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{
  grid-column:span 4;
 }
