@@ -1011,7 +1011,7 @@ CARD_STYLE = """
  width:100%!important;
 }
 [class*="st-key-fm_issue_row_"] [data-testid="stButton"]{
- width:100%;display:flex;justify-content:flex-end;
+ width:100%;display:flex;justify-content:flex-start;
 }
 [class*="st-key-fm_issue_row_"] button{
  width:min(100%,13rem);min-height:2.5rem;height:auto;white-space:normal;overflow-wrap:anywhere;
@@ -1030,6 +1030,7 @@ CARD_STYLE = """
   grid-column:1;
  }
  .fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ [class*="st-key-fm_issue_row_"] [data-testid="stButton"]{justify-content:flex-end}
 }
 @container (max-width:540px){
  [class*="st-key-fm_issue_row_"] button{width:100%}
