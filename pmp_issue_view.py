@@ -941,9 +941,23 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
 
 CARD_STYLE = """
 <style>
-[class*="st-key-fm_issue_card_"] {
+.st-key-fm_issue_summary, [class*="st-key-fm_issue_card_"] {
  background:#fff;border:1px solid #aeb7be;border-radius:12px;
  box-shadow:0 2px 5px #19273612;
+}
+.st-key-fm_issue_summary [data-testid="stMetric"]{min-width:0;text-align:left}
+.st-key-fm_issue_summary [data-testid="stMetricValue"]{
+ font-size:clamp(1.05rem,2vw,1.6rem);white-space:normal;overflow-wrap:anywhere;
+ font-variant-numeric:tabular-nums;
+}
+@media(max-width:900px){
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem 1rem!important;
+ }
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
+  min-width:0!important;width:auto!important;
+ }
+ .st-key-fm_issue_summary [data-testid="stColumn"]:last-child{grid-column:1/-1}
 }
 /* Reserva espaço para a ação separadamente dos indicadores, aberta ou fechada. */
 [class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"]{
@@ -1083,17 +1097,18 @@ def render_view():
         st.session_state["fm_pmp_page_filters"] = filter_state
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
-    cols = st.columns([1, 1, 1, 1, 1.55])
-    for col, (label, field) in zip(cols, METRICS):
-        col.metric(label, format_count(view[field].sum()))
-    cols[-1].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
-                    help="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.")
+    st.html(CARD_STYLE)
+    with st.container(border=True, key="fm_issue_summary"):
+        cols = st.columns([1, 1, 1, 1, 1.55])
+        for col, (label, field) in zip(cols, METRICS):
+            col.metric(label, format_count(view[field].sum()))
+        cols[-1].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
+                        help="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.")
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
         source_controls(tokens, price_token)
         exports(view, details, tokens=tokens, price_token=price_token, manual=manual)
         return
-    st.markdown(CARD_STYLE, unsafe_allow_html=True)
     render_cards(view, details, positions)
     source_controls(tokens, price_token)
     exports(view, details, tokens=tokens, price_token=price_token, manual=manual)
