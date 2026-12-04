@@ -185,10 +185,10 @@ class TestReportAndLots(unittest.TestCase):
                ("456", "00000002"): {"0001": Decimal(4)},
                ("789", "00000003"): {"": Decimal(4)}}
         totals = {k: sum(v.values(), Decimal()) for k, v in own.items()}
-        summary, details = calculate(plan, set(), general, totals, {"123","456","789"}, own)
+        summary, details = calculate(plan, set(), general, totals, {"123","456","789"}, own,
+                                     ops_first_dates={"123": "2026-11-29", "456": "2026-11-30"})
         main = summary.set_index("OP")
-        self.assertEqual(main.at["123", "Data de reporte"], "2026-11-30")
-        self.assertEqual(main.at["123", "Datas de reporte"], ("2026-11-29","2026-11-30"))
+        self.assertEqual(main.at["123", "Data de reporte"], "2026-11-29")
         self.assertEqual(main.at["789", "Data de reporte"], "")
         self.assertEqual(main.at["456", "Inconsistências"], 0)  # troca sem diferença total
         search = filter_orders(summary, "", "Todas", (date(2026,11,18),))
@@ -197,11 +197,11 @@ class TestReportAndLots(unittest.TestCase):
         self.assertEqual(search["OP"].tolist(), ["456"])
         self.assertTrue(filter_orders(summary, "", "Todas", (date(2026,11,30),)).empty)
         self.assertEqual(len(filter_orders(summary, "", "Todas")), 4)
-        # 123 tem dois reportes; o mais recente é 30/11, mas 29/11 também filtra.
+        # A data do Geral em 30/11 não muda a primeira data do OPS em 29/11.
         self.assertEqual(filter_orders(summary, "", "Todas",
                                       report_range=(date(2026,11,29),))["OP"].tolist(), ["123"])
         self.assertEqual(set(filter_orders(summary, "", "Todas",
-                                           report_range=(date(2026,11,30),))["OP"]), {"123","456"})
+                                           report_range=(date(2026,11,30),))["OP"]), {"456"})
         self.assertEqual(filter_orders(summary, "", "Todas", (date(2026,11,18),),
                                       report_range=(date(2026,11,29),date(2026,11,30)))["OP"].tolist(), ["123"])
         self.assertTrue(filter_orders(summary, "", "Todas", (date(2026,11,20),),
@@ -248,7 +248,8 @@ general=[
 ]
 amounts={("123","00000001"):D(3),("456","00000001"):D(3)}
 lots={("123","00000001"):{"0011":D(3)},("456","00000001"):{"0022":D(3)}}
-snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots,{"123":D("21.20"),"456":D("31.60")}))
+snap=p.prepare_view(p.calculate(plan,set(),general,amounts,set(plan),lots,{"123":D("21.20"),"456":D("31.60")},
+    ops_first_dates={"123":"2026-11-29","456":"2026-11-30"}))
 with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], "ok": True, "files": {}} if job else None), patch.object(p,"states",return_value=(("ops",7,"2026-11-30T11:00:00Z"),)), patch.object(p,"load",return_value=snap), patch.object(p,"catalog_prices",return_value=(None,{})):
  p.render()
 '''
@@ -572,3 +573,37 @@ class TestMaterialReportGate(unittest.TestCase):
         without_ops, detail = calculate({op: context}, set(), general[:1], {}, set(), {})
         self.assertEqual(card_status(without_ops.iloc[0]), ("warning", "Demanda em aberto"))
         self.assertEqual(order_issue_table(detail, False).iloc[0]["Conclusão"], "Separar 2")
+
+
+class FirstOpsReportDateTest(unittest.TestCase):
+    def test_first_date_is_from_earliest_valid_ops_row_without_changing_issue_gate(self):
+        from datetime import date
+        from pmp_issue_view import filter_orders
+
+        head = {"B": "Ord Producao", "C": "Tipo RE/DE", "D": "Produto", "F": "Quantidade",
+                "I": "Custo", "K": "DT Emissao", "N": "Lote", "O": "TP Movimento"}
+        rows = [("OPS", 1, head, False)]
+        for line, (op, day, tes, qty) in enumerate([
+            ("123", "2026-12-08", "520", 5), ("123", "inválida", "520", 2),
+            ("123", "02/12/2026", "010", 99), ("123", "2026-12-05", "520", 2),
+            ("456", None, "520", 1), ("456", "0", "020", 1),
+        ], 2):
+            rows.append(("OPS", line, {"B": op, "C": "RE0", "D": "00000001", "F": qty,
+                                        "I": "1", "K": day, "N": "01", "O": tes}, False))
+        ops = parse_ops(rows, with_cost=True, with_movements=True)
+        self.assertEqual(ops[-1], {"123": "2026-12-02"})
+        self.assertEqual(ops[0]["123", "00000001"], Decimal(9))
+        ctx = dict(cliente="A", descricao="P", faturamento="NI", carregamento="NI", patio="0")
+        general = [
+            {"op": op, "codigo": "00000001", "necessaria": Decimal(10), "atendida": Decimal(9),
+             "conferencia": "2026-12-01", "reporte": "2026-12-09" if op == "456" else "",
+             "lote": "01"} for op in ("123", "456")
+        ]
+        summary, details = calculate({"123": ctx, "456": ctx}, set(), general, *ops)
+        self.assertEqual(summary.set_index("OP").loc["456", "Data de reporte"], "")
+        self.assertTrue(pd.isna(details.set_index("OP").loc["123", "Diferença"]))
+        self.assertEqual(details.set_index("OP").loc["456", "Diferença"], 8)
+        self.assertEqual(filter_orders(summary, "", "Todas",
+                                       report_range=(date(2026,12,2),))["OP"].tolist(), ["123"])
+        self.assertTrue(filter_orders(summary, "", "Todas",
+                                      report_range=(date(2026,12,5),date(2026,12,9))).empty)
