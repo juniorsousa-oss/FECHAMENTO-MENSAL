@@ -197,6 +197,15 @@ class TestReportAndLots(unittest.TestCase):
         self.assertEqual(search["OP"].tolist(), ["456"])
         self.assertTrue(filter_orders(summary, "", "Todas", (date(2026,11,30),)).empty)
         self.assertEqual(len(filter_orders(summary, "", "Todas")), 4)
+        # 123 tem dois reportes; o mais recente é 30/11, mas 29/11 também filtra.
+        self.assertEqual(filter_orders(summary, "", "Todas",
+                                      report_range=(date(2026,11,29),))["OP"].tolist(), ["123"])
+        self.assertEqual(set(filter_orders(summary, "", "Todas",
+                                           report_range=(date(2026,11,30),))["OP"]), {"123","456"})
+        self.assertEqual(filter_orders(summary, "", "Todas", (date(2026,11,18),),
+                                      report_range=(date(2026,11,29),date(2026,11,30)))["OP"].tolist(), ["123"])
+        self.assertTrue(filter_orders(summary, "", "Todas", (date(2026,11,20),),
+                                     report_range=(date(2026,11,29),)).empty)
         by_op = details.set_index("OP")
         self.assertEqual(by_op.at["123", "Diferença"], 5)
         table = order_issue_table(details[details["OP"] == "123"], True)
@@ -254,6 +263,18 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
         self.assertFalse(any("TES" in x.value for x in app.caption))
         date_filter = app.date_input(key="fm_pmp_billing_range")
         self.assertEqual(date_filter.label, "Data de faturamento")
+        report_filter = app.date_input(key="fm_pmp_report_range")
+        self.assertEqual(report_filter.label, "Data de reporte")
+        report_filter.set_value((date(2026,11,30),date(2026,11,30))).run()
+        self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
+                         ["fm_pmp_expand_456"])
+        date_filter.set_value((date(2026,11,18),date(2026,11,18))).run()
+        self.assertTrue(any("Nenhuma OP" in x.value for x in app.info))
+        report_filter.set_value((date(2026,11,29),date(2026,11,30))).run()
+        self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
+                         ["fm_pmp_expand_123"])
+        report_filter.set_value(()).run()
+        date_filter.set_value(()).run()
         self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
                          ["R$ 52,80"])
         date_filter.set_value((date(2026,11,18),date(2026,11,18))).run()
