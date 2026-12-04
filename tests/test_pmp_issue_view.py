@@ -284,10 +284,11 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
                          {"fm_pmp_expand_123", "fm_pmp_expand_456"})
         date_mode.set_value("Ambos").run()
         self.assertEqual(app.date_input(key="fm_pmp_period").value, period)
-        self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
-                         ["fm_pmp_expand_456"])
+        self.assertEqual(set(b.key for b in app.button if b.key.startswith("fm_pmp_expand_")),
+                         {"fm_pmp_expand_123", "fm_pmp_expand_456"})
         date_filter.set_value((date(2026,11,29),date(2026,11,30))).run()
-        self.assertTrue(any("Nenhuma OP" in x.value for x in app.info))
+        self.assertEqual(set(b.key for b in app.button if b.key.startswith("fm_pmp_expand_")),
+                         {"fm_pmp_expand_123", "fm_pmp_expand_456"})
         date_filter.set_value(()).run()
         date_mode.set_value("Faturamento").run()
         self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
@@ -607,3 +608,59 @@ class FirstOpsReportDateTest(unittest.TestCase):
                                        report_range=(date(2026,12,2),))["OP"].tolist(), ["123"])
         self.assertTrue(filter_orders(summary, "", "Todas",
                                       report_range=(date(2026,12,5),date(2026,12,9))).empty)
+
+
+class BrowserOpsUpdateRegression(unittest.TestCase):
+    def test_ops_union_date_filter_and_guarded_report_review(self):
+        from datetime import date
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from ops_conferencia_export import export_workbook
+        from pmp_issue_view import card_status, filter_orders, merge_ops, order_issue_table
+
+        d = Decimal
+        hdr = {"B":"Ord Producao", "C":"Tipo RE/DE", "D":"Produto", "F":"Quantidade",
+               "I":"Custo", "J":"Documento", "K":"DT Emissao", "N":"Lote", "O":"TP Movimento"}
+        def source(specs):
+            lines = [("OPS", 1, hdr, False)]
+            for n,(op,code,doc,day,qty) in enumerate(specs, 2):
+                lines.append(("OPS", n, {"B":op, "C":"RE1", "D":code, "F":qty, "I":qty,
+                                          "J":doc, "K":day, "N":"01", "O":"999"}, False))
+            return parse_ops(lines, with_cost=True, with_movements=True, with_ledger=True)
+        op, old, bill, uninformed = "010", "020", "030", "040"
+        code, other, review = "00000001", "00000002", "00000003"
+        central = source([(op,code,"DOC0","2026-12-04",2),(old,code,"OLD","2026-11-25",4)])
+        manual = source([(op,code,"DOC0","2026-12-04",2),(op,code,"DOC1","2026-12-04",3)])
+        ops = merge_ops(central, manual)
+        self.assertEqual(ops[0][op, code], d(5))
+        self.assertEqual(ops[3][op], d(5))
+        self.assertEqual(ops[0][old, code], d(4))
+        self.assertEqual(len(merge_ops(ops,manual)[-1]), 3)
+        corrected = source([(op,code,"DOC0","2026-12-04",1),
+                            (op,code,"DOC0","2026-12-04",2)])
+        self.assertEqual(merge_ops(ops,corrected)[0][op,code],d(6))
+
+
+        def plan_row(day="NI"):
+            return dict(cliente="X", descricao="Y", faturamento=day, carregamento="NI", patio="0")
+        plan = {op:plan_row(), old:plan_row("04/12/2026"), bill:plan_row("04/12/2026"), uninformed:plan_row()}
+        def item(order, sku, qty, reported=False):
+            return dict(op=order, codigo=sku, lote="01", necessaria=d(qty), atendida=d(qty),
+                        conferencia="2026-12-01", reportado="SIM" if reported else "")
+        general = [item(op, code, 6), item(op, other, 1, True), item(op, review, 2), item(old, code, 4),
+                   item(uninformed, code, 2)]
+        summary, details = calculate(plan, set(), general, *ops)
+        q = (date(2026,12,4),)
+        self.assertEqual(set(filter_orders(summary,"","Todas",q,report_range=q,either_date=True).OP), {op,old,bill})
+        self.assertEqual(filter_orders(summary,"","Todas",report_range=q).OP.tolist(),[op])
+        self.assertEqual(set(filter_orders(summary,"","Todas",q).OP),{old,bill})
+        self.assertEqual(summary.set_index("OP").loc[op,"Validações de reporte"],2)
+        self.assertEqual(summary.set_index("OP").loc[op,"Inconsistências"],1)
+        table = order_issue_table(details.loc[details.OP.eq(op)],True).set_index("Código")
+        self.assertIn("Possível falta: 1",table.at[code,"Conclusão"])
+        self.assertIn("Possível falta: 2",table.at[review,"Conclusão"])
+        self.assertNotIn("Validar reporte",card_status(summary.set_index("OP").loc[uninformed])[1])
+        book = load_workbook(BytesIO(export_workbook(summary.loc[summary.OP.eq(op)],details)))
+        rows=list(book["Materiais"].values)[4:]
+        self.assertEqual({(r[1],r[3],r[6],r[8]) for r in rows},
+                         {(other,"Falta baixar",1,None),(code,"Validar antes",None,1),(review,"Validar antes",None,2)})
