@@ -26,7 +26,8 @@ class TestOpsReview(TestCase):
                                     "N": lot, "O": tes}, False))
         def general(op, code, need, sep, lot, verified=True):
             return {"op": op, "codigo": code, "necessaria": D(need), "atendida": D(sep),
-                    "conferencia": "2026-11-30" if verified else "", "lote": lot}
+                    "conferencia": "2026-11-30" if verified else "",
+                    "reportado": "SIM" if verified else "NÃO", "lote": lot}
         raw = [general("123", "00000001", 2, 2, "000000000"),
                general("123", "00000002", 5, 0, "ABC", False),
                general("456", "00000003", 2, 2, "0003"),
@@ -55,14 +56,14 @@ class TestOpsReview(TestCase):
         self.assertIn("06/11/2026 · 0002 · RE1/TES 999 · lote 000000000: 2", borne["Movimentos OPS"])
         self.assertIn("Possível duplicidade", borne["Observação OPS"])
         t = order_issue_table(self.details[self.details.OP == "123"], True).set_index("Código")
-        self.assertIn("Baixado acima do conferido: 2", t.loc["00000001", "Conclusão"])
+        self.assertIn("Excesso líquido: 2", t.loc["00000001", "Conclusão"])
         self.assertIn("062887 (2 a mais)", t.loc["00000001", "Conclusão"])
         self.assertEqual(t.loc["00000002", "Conclusão"], "Separar 5")
 
     def test_partial_completion_not_described_as_above_request(self):
         t = order_issue_table(self.details[self.details.OP == "789"], True).iloc[0]
         self.assertEqual((t["Solicitado"], t["Conferido"], t["Baixado"]), (900, 750, 900))
-        self.assertIn("Baixado acima do conferido: 150", t["Conclusão"])
+        self.assertIn("Excesso líquido: 150", t["Conclusão"])
         self.assertIn("Pendência apontada no Geral: Separar 150", t["Conclusão"])
         self.assertNotIn("duplicidade", t["Conclusão"])
 
