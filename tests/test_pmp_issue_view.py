@@ -146,17 +146,21 @@ for op in ("123","456"):
 '''
         app = AppTest.from_string(source).run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.dataframe), 0)
+        self.assertEqual(len(app.get("html")), 0)
         self.assertIn("&lt;teste&gt;", app.markdown[0].value)
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.dataframe), 1)
-        self.assertEqual(app.dataframe[0].value["Código"].tolist(), ["ITEM-DIVERGENTE"])
+        self.assertEqual(len(app.get("html")), 1)
+        html = app.get("html")[0].value
+        self.assertIn("ITEM-DIVERGENTE", html)
+        self.assertNotIn("ITEM-REGULAR", html)
+        self.assertNotIn("OUTRA-OP", html)
         app.button(key="fm_pmp_expand_456").click().run()
-        self.assertEqual(len(app.dataframe), 1)
-        self.assertEqual(app.dataframe[0].value["Código"].tolist(), ["OUTRA-OP"])
+        self.assertEqual(len(app.get("html")), 1)
+        self.assertIn("OUTRA-OP", app.get("html")[0].value)
+        self.assertNotIn("ITEM-DIVERGENTE", app.get("html")[0].value)
         app.button(key="fm_pmp_expand_456").click().run()
-        self.assertEqual(len(app.dataframe), 0)
+        self.assertEqual(len(app.get("html")), 0)
 
 
 class TestReportAndLots(unittest.TestCase):
@@ -261,11 +265,14 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
                          ["R$ 21,20"])
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.dataframe), 1)
-        self.assertEqual(app.dataframe[0].value.columns.tolist(), [
+        from bs4 import BeautifulSoup
+        markup = next(node.value for node in app.get("html") if 'class="fm-prod"' in node.value)
+        table = BeautifulSoup(markup, "html.parser").find("table")
+        self.assertEqual([h.get_text() for h in table.select("thead th")], [
             "Código", "Material", "Solicitado", "Separado", "Conferido", "Baixado", "Conclusão",
         ])
-        self.assertIn("Lote 0011: falta 2", app.dataframe[0].value.iloc[0]["Conclusão"])
+        self.assertIn("Falta baixar: 2", table.select_one(".fm-prod-badge").get_text())
+        self.assertEqual("Lote: 0011", table.select_one(".fm-prod-note").get_text())
         self.assertFalse(app.checkbox)
 
         app.button(key="fm_pmp_prepare_export").click().run()
@@ -402,3 +409,41 @@ render_cards(summary, details, positions)
         self.assertEqual(table["Conclusão"].tolist(), ["Separar 3 · Conferir 1"])
         self.assertEqual(filter_orders(summary, "", "Sem divergência")["OP"].tolist(), ["999"])
         self.assertIsNone(effective_total([None, float("nan")]))
+
+
+from bs4 import BeautifulSoup
+import pandas as pd
+
+from op_products_table import COLUMNS, render_products_table
+
+
+class ProductTableTest(unittest.TestCase):
+    def test_preserves_four_quantities_and_wraps_all_lot_notes(self):
+        df = pd.DataFrame([
+            ("001", "Barramento", Decimal("1234.010002"), 10, 10, 3,
+             "Falta de baixa: 7 · Lote(s): 01 (falta 1); 02 (falta 6) · Outro lote já baixado"),
+            ("002", "Borne", 2, 2, 2, 4, "Baixado acima do conferido: 2 · Lote(s): 062887"),
+            ("003", "Módulo", 20, 12, 12, 12, "Separar 8"),
+            ("004", "Referência", 4, 0, pd.NA, None, "Baixa não apurada"),
+        ], columns=COLUMNS)
+        original = df.copy(deep=True)
+        s = BeautifulSoup(render_products_table(df), "html.parser")
+        self.assertEqual([x.get_text() for x in s.select("thead th")], list(COLUMNS))
+        self.assertEqual([x["class"][0] for x in s.select("tbody tr")],
+                         ["fm-prod-missing", "fm-prod-excess", "fm-prod-open", "fm-prod-neutral"])
+        self.assertEqual(s.select_one("tbody th").get_text(), "001")
+        self.assertIn("1.234,010002", s.select_one(".fm-prod-q0").get_text())
+        self.assertIn("—", s.select("tbody tr")[-1].select_one(".fm-prod-q3").get_text())
+        self.assertEqual([x.get_text() for x in s.select("tbody tr")[0].select(".fm-prod-note")],
+                         ["Lote(s): 01 (falta 1); 02 (falta 6)", "Outro lote já baixado"])
+        self.assertEqual(s.select_one(".fm-prod-open .fm-prod-note").get_text(), "Separar 8")
+        pd.testing.assert_frame_equal(df, original)
+
+    def test_source_data_is_text_not_markup(self):
+        df = pd.DataFrame([("<img src=x>", "<em>Descrição</em>", 5, 5, 5, 3,
+                            "Lote <b>001</b>: falta 2")], columns=COLUMNS)
+        s = BeautifulSoup(render_products_table(df), "html.parser")
+        self.assertIsNone(s.find(["img", "em", "b"]))
+        self.assertIn("<img src=x>", s.get_text())
+        self.assertEqual(s.select_one(".fm-prod-note").get_text(), "Lote: <b>001</b>")
+        self.assertEqual(render_products_table(df.iloc[:0]), "")

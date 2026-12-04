@@ -15,6 +15,7 @@ import issue_check as check
 import master_plan
 import movements as mv
 import ops_lot_source
+from op_products_table import render_products_table
 
 ZERO = Decimal(0)
 EPS = Decimal("0.000001")
@@ -806,11 +807,7 @@ def render_card(row, details, positions):
         rows = details.iloc[positions.get(op, [])]
         table = order_issue_table(rows, not row["Sem referência OPS"], demand_open)
         if not table.empty:
-            st.dataframe(table, hide_index=True, height="auto", use_container_width=True,
-                         column_config={
-                             "Material": st.column_config.TextColumn(width="medium"),
-                             "Conclusão": st.column_config.TextColumn(width="large"),
-                         })
+            st.html(render_products_table(table))
         elif row["Sem referência Geral"] or row["Sem referência OPS"]:
             missing = " e ".join(
                 name for absent, name in (
