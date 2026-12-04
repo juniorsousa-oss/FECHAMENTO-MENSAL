@@ -883,6 +883,17 @@ CARD_STYLE = """
  background:#fff;border:1px solid #aeb7be;border-radius:12px;
  box-shadow:0 2px 5px #19273612;
 }
+/* Reserva espaço para a ação separadamente dos indicadores, aberta ou fechada. */
+[class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"]{
+ box-sizing:border-box;width:100%;min-width:0;flex-shrink:0;
+ margin-block-start:.44rem;padding-block-start:.56rem;border-block-start:1px solid #d7dde2;
+}
+[class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"] button{
+ max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;
+}
+@media(max-width:540px){
+ [class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"] button{width:100%}
+}
 .fm-op-card{color:#222932}
 .fm-op-card .fm-op-heading strong{color:#151a20}
 .fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) fit-content(62%);gap:.85rem;align-items:start}
