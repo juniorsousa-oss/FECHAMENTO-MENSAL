@@ -22,7 +22,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 7
+VIEW_SCHEMA = 8
 
 
 def parse_plan(matrix):
@@ -96,6 +96,7 @@ def parse_ops(rows, *, with_cost=False, with_movements=False):
     missing_costs = defaultdict(int)
     movements = defaultdict(list)
     labels = defaultdict(dict)
+    first_dates = {}
     for sheet, line, cells, epoch in rows:
         header = ops_lot_source._detect_header(cells)
         if header is not None:
@@ -124,6 +125,18 @@ def parse_ops(rows, *, with_cost=False, with_movements=False):
         if not op or not code or len(code) != 8 or not code.isdigit() or not tes.isdigit() or len(tes) != 3:
             raise ValueError(f"OPS: OP, código ou TES inválido na linha {line}.")
         seen.add(op)
+        movement_day = ""
+        if with_movements:
+            # A primeira data vem do OPS completo. As exclusões de TES abaixo
+            # são apenas para quantidade, custo e evidências de baixa.
+            raw_date = cells.get(col["data"])
+            if raw_date not in (None, "", 0, "0", "0.0", "0,0"):
+                try:
+                    movement_day = mv._date(raw_date, epoch)
+                except (TypeError, ValueError):
+                    pass
+            if movement_day and (op not in first_dates or movement_day < first_dates[op]):
+                first_dates[op] = movement_day
         if tes in EXCLUDED:
             continue
         raw_qty = cells.get(col["quantidade"])
@@ -140,10 +153,6 @@ def parse_ops(rows, *, with_cost=False, with_movements=False):
                 label = check.text(cells.get(col.get(field)))
                 if label and field not in labels[op, code]:
                     labels[op, code][field] = label
-            try:
-                movement_day = mv._date(cells.get(col["data"]), epoch)
-            except (TypeError, ValueError):
-                movement_day = None
             movements[op, code].append((
                 display_day(str(movement_day)[:10]) if movement_day else "",
                 check.text(cells.get(col.get("documento"))),
@@ -164,13 +173,8 @@ def parse_ops(rows, *, with_cost=False, with_movements=False):
     if with_cost:
         result += (dict(costs), dict(missing_costs))
     if with_movements:
-        result += (movements, labels)
+        result += (movements, labels, first_dates)
     return result
-
-
-def report_day(value):
-    """Data do reporte do MES, sem substituir por emissão, baixa ou conferência."""
-    return date.fromisoformat(str(value)[:10]).isoformat() if value else ""
 
 
 def lot_evidence(confirmed, issued, has_ops):
@@ -231,19 +235,17 @@ def full_duplicate_hint(need, checked, rows):
 
 
 def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_costs=None,
-              missing_costs=None, ops_movements=None, ops_labels=None, *, prices=None):
+              missing_costs=None, ops_movements=None, ops_labels=None, ops_first_dates=None, *, prices=None):
     prices = prices or {}
     missing_costs = missing_costs or {}
     ops_movements = ops_movements or {}
     ops_labels = ops_labels or {}
     demand = defaultdict(dict)
-    report_days = defaultdict(set)
+    ops_first_dates = ops_first_dates or {}
     for r in general:
         op, code = r["op"], r["codigo"]
         if op not in plan:
             continue
-        if day := report_day(r.get('reporte')):
-            report_days[op].add(day)
         key = code or f"SEM_CODIGO_{r['linha_origem']}"
         item = demand[op].setdefault(key, {
             "codigo": code, "descricao": r.get("descricao", ""),
@@ -389,7 +391,6 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                             "Movimentos OPS": movement_evidence(ops_movements.get((op, code), ())),
                             "Inconsistência": "Baixa sem referência no Geral",
                             "Resultado": "Baixa sem referência no Geral"})
-        dates = tuple(sorted(report_days.get(op, ())))
         forecast, unpriced = projected_cost(items, prices)
         cost_gaps = missing_costs.get(op, 0)
         actual = (actual_costs.get(op, ZERO if not cost_gaps else None)
@@ -399,7 +400,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "OP": op, "Cliente": context["cliente"], "Descrição": context["descricao"],
             "DT FAT.": context["faturamento"], "DT CARREGAMENTO": context["carregamento"],
             "Dias parado pátio": context["patio"],
-            "Data de reporte": dates[-1] if dates else "", "Datas de reporte": dates,
+            "Data de reporte": ops_first_dates.get(op, ""),
             "Valor previsto": forecast, "Materiais sem preço": unpriced,
             "Valor real": actual, "Movimentos sem custo": cost_gaps,
             "Valor previsto a separar": separation_estimate,
@@ -643,13 +644,9 @@ def filter_orders(summary, query, mode, billing_range=(), *, report_range=()):
         billed = pd.to_datetime(view["DT FAT."], format="%d/%m/%Y", errors="coerce")
         view = view[billed.between(start, end)]
     if report_range:
-        start, end = (bound.isoformat() for bound in (report_range[0], report_range[-1]))
-        # Uma OP pode ter vários reportes. Qualquer data no período conta,
-        # mesmo se a data mais recente (exibida no card) estiver fora dele.
-        within = view["Datas de reporte"].map(
-            lambda days: any(start <= day <= end for day in days)
-        ).astype(bool)
-        view = view.loc[within]
+        start, end = (pd.Timestamp(report_range[0]), pd.Timestamp(report_range[-1]))
+        first_date = pd.to_datetime(view["Data de reporte"], format="%Y-%m-%d", errors="coerce")
+        view = view.loc[first_date.between(start, end)]
     return view.sort_values(["Prioridade", "Inconsistências", "OP"],
                             ascending=[False, False, True])
 
@@ -821,7 +818,7 @@ def render_card(row, details, positions):
             f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span></div>'
             f'<div class="fm-op-client">{escape(plain(row["Cliente"]))} · '
             f'{escape(plain(row["Descrição"]))}</div>'
-            f'<div class="fm-op-report">Reporte: '
+            f'<div class="fm-op-report" title="Primeira data de emissão da OP no Relatório de OPs.">Reporte: '
             f'{escape(display_day(row.get("Data de reporte", "")))}</div></div>'
             f'{cost_summary(row)}</div>'
             f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
@@ -837,9 +834,6 @@ def render_card(row, details, positions):
         st.caption(f'Faturamento: {plain(row["DT FAT."])}  |  '
                    f'Carregamento: {plain(row["DT CARREGAMENTO"])}  |  '
                    f'Pátio (dias): {plain(row["Dias parado pátio"])}')
-        dates = row.get("Datas de reporte", ())
-        if len(dates) > 1:
-            st.caption("Datas de reporte registradas: " + ", ".join(map(display_day, dates)))
         rows = details.iloc[positions.get(op, [])]
         table = order_issue_table(rows, not row["Sem referência OPS"], demand_open)
         if not table.empty:
@@ -1006,7 +1000,7 @@ def render_view():
         )
         period = period_control.date_input(
             "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
-            help="Em Ambos, o reporte e o faturamento devem cair dentro do mesmo período."
+            help="Reporte usa a primeira data da OP no Relatório de OPs. Em Ambos, essa data e o faturamento devem cair no período."
         )
     view = filter_orders(
         summary, query, mode,
