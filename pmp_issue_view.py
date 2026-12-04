@@ -1004,7 +1004,6 @@ CARD_STYLE = """
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{
  grid-column:span 4;
 }
-[class*="st-key-fm_issue_row_"]{padding-bottom:12px}
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{align-items:center}
 /* A margem negativa do Markdown global não pode reduzir a altura da grade. */
 [class*="st-key-fm_issue_row_"] [data-testid="stMarkdownContainer"]{margin-bottom:0!important}
