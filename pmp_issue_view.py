@@ -1009,7 +1009,7 @@ CARD_STYLE = """
  padding-inline-end:0;text-align:right;
 }
 .st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetricLabel"]{
- width:100%;justify-content:flex-end;
+ display:flex;width:100%;justify-content:flex-end;gap:.375rem;
 }
 .st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetricValue"]{
  width:100%;text-align:right;justify-content:flex-end;
