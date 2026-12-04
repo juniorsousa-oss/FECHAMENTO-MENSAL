@@ -81,6 +81,28 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         self.assertIsNone(items["00123404", "00000004"]["Falta baixar"])
         self.assertTrue(all(cell.data_type != "f" for ws in book for row in ws for cell in row))
 
+    def test_layout_keeps_columns_filterable_and_highlights_actions(self):
+        summary, details = fixtures()
+        book = load_workbook(BytesIO(export.export_workbook(summary, details)))
+        ops, materials = book.worksheets
+        self.assertEqual(set(map(str, ops.merged_cells.ranges)),
+                         {"A1:J1", "A2:J2", "A3:D3", "E3:H3", "I3:J3"})
+        self.assertEqual(set(map(str, materials.merged_cells.ranges)),
+                         {"A1:J1", "A2:J2", "A3:C3", "D3:F3", "G3:I3"})
+        self.assertEqual(ops["I3"].value, "VALORES DE BAIXA")
+        self.assertEqual(materials["G3"].value, "QUANTIDADES POR LOTE")
+        self.assertEqual(materials["C4"].value, "Material")
+        self.assertGreaterEqual(materials.column_dimensions["C"].width, 50)
+        self.assertGreaterEqual(materials.column_dimensions["J"].width, 60)
+        self.assertEqual(materials["D5"].value, "Falta baixar")
+        self.assertEqual(materials["D5"].fill.fgColor.rgb[-6:], "FFF3D6")
+        self.assertEqual(materials["B5"].alignment.horizontal, "center")
+        for sheet in (ops, materials):
+            self.assertEqual(sheet.print_title_rows, "$1:$4")
+            self.assertEqual(sheet.page_setup.orientation, "landscape")
+            self.assertTrue(sheet.auto_filter.ref.startswith("A4:"))
+            self.assertFalse(sheet.sheet_view.showGridLines)
+
     def test_action_requires_reconciled_lots_and_never_reissues_excess(self):
         item = {"OP":"0001", "Código":"00000001", "Material":"Item", "Unidade":"UN",
                 "Conferido (inferido)": 10, "Baixado": 3, "Diferença": 7,
