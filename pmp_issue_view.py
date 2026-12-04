@@ -780,7 +780,7 @@ def cost_summary(row):
         values.append(
             '<div class="fm-op-cost-pending" title="Quantidade ainda não separada por material, '
             'pelo último preço de compra do Cadastro.">'
-            f'<small>Previsto a separar</small><strong>{cents}</strong></div>'
+            f'<small>Pendente separar</small><strong>{cents}</strong></div>'
         )
     return '<div class="fm-op-costs" aria-label="Valores da OP">' + "".join(values) + '</div>'
 
