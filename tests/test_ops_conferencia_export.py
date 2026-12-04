@@ -103,6 +103,21 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
             self.assertTrue(sheet.auto_filter.ref.startswith("A4:"))
             self.assertFalse(sheet.sheet_view.showGridLines)
 
+    def test_numeric_cells_keep_values_and_show_only_needed_decimal_places(self):
+        for value, expected in ((None, "#,##0"), (0, "#,##0"), (12, "#,##0"),
+                                (1.00000000001, "#,##0"), (2.5, "#,##0.0"),
+                                (0.0042, "#,##0.0000"), (-1.234567, "#,##0.000000")):
+            self.assertEqual(export._quantity_format(value), expected)
+        summary, details = fixtures()
+        book = load_workbook(BytesIO(export.export_workbook(summary, details)))
+        ops, materials = book.worksheets
+        self.assertEqual(materials["G5"].value, 1)
+        self.assertEqual(materials["G5"].number_format, "#,##0")
+        self.assertEqual(materials["E5"].value, "000001")
+        for cell in (ops["A4"], ops["A5"], materials["D4"], materials["G5"], materials["H5"]):
+            self.assertTrue(all(getattr(cell.border, side).style == "thin"
+                                for side in ("left", "right", "top", "bottom")))
+
     def test_action_requires_reconciled_lots_and_never_reissues_excess(self):
         item = {"OP":"0001", "Código":"00000001", "Material":"Item", "Unidade":"UN",
                 "Conferido (inferido)": 10, "Baixado": 3, "Diferença": 7,
