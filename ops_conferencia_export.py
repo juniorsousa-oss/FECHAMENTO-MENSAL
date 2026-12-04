@@ -8,6 +8,7 @@ from math import isfinite
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -16,6 +17,11 @@ import setta_excel as brand
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 FILENAME = "SETTA - Conferencia de Baixas.xlsx"
 QUANTITY = "#,##0.######"
+QUANTITY_FORMATS = ("#,##0",) + tuple("#,##0." + "0" * places for places in range(1, 7))
+_GRID_SIDE = Side(style="thin", color=brand.BORDER)
+_GRID = Border(left=_GRID_SIDE, right=_GRID_SIDE, top=_GRID_SIDE, bottom=_GRID_SIDE)
+_HEADER_SIDE = Side(style="thin", color="696969")
+_HEADER_GRID = Border(left=_HEADER_SIDE, right=_HEADER_SIDE, top=_HEADER_SIDE, bottom=_HEADER_SIDE)
 COUNT = '#,##0;[Red](#,##0);"–"'
 MONEY = '"R$" #,##0.00;[Red]("R$" #,##0.00)'
 DATE = "dd/mm/yyyy"
@@ -109,9 +115,19 @@ def _worksheet(book, name, columns, bands, context, freeze):
     for label, _, _, _ in columns:
         cell = WriteOnlyCell(ws, label)
         brand.apply(cell, "header", horizontal="center")
+        cell.border = _HEADER_GRID
         header.append(cell)
     ws.append(header)
     return ws
+
+
+def _quantity_format(value):
+    # An optional decimal part can leave the locale separator visible on integers.
+    # Use the displayed precision (up to six places) without rounding the cell itself.
+    if value is None:
+        return QUANTITY_FORMATS[0]
+    decimals = f"{value:.6f}".split(".")[1].rstrip("0")
+    return QUANTITY_FORMATS[len(decimals)]
 
 
 def _append(ws, columns, values, severity, row_number, styled_key):
@@ -125,7 +141,7 @@ def _append(ws, columns, values, severity, row_number, styled_key):
         if isinstance(value, str):
             # Explicit string cell even for data beginning with =,+,-,@ (no formula).
             cell.data_type = "s"
-        cell.number_format = fmt
+        cell.number_format = _quantity_format(value) if fmt == QUANTITY else fmt
         wrap = isinstance(value, str) and (len(value) > width - 4 or "\n" in value)
         highlight = (kind if key == styled_key else
                      "attention" if key == "Falta baixar" and value else
@@ -136,6 +152,7 @@ def _append(ws, columns, values, severity, row_number, styled_key):
         brand.apply(cell, highlight, shade=shade,
                     horizontal="center" if identifier or fmt == DATE else "left" if fmt == "@" else "right",
                     multiline=wrap)
+        cell.border = _GRID
         if wrap:
             height = max(height, brand.row_height(value, width, indent=0 if identifier else 1) - 4)
         cells.append(cell)
