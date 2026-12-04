@@ -376,6 +376,40 @@ render_cards(summary, details, positions)
         self.assertNotIn("sem custo", box)
         self.assertEqual(money_text(Decimal("1000.005")), "R$ 1.000,01")
 
+    def test_separation_estimate_uses_only_material_level_separation_gap(self):
+        from pmp_issue_view import cost_summary, money_text
+        D = Decimal
+        context = {"cliente":"A","descricao":"P","faturamento":"NI","carregamento":"NI","patio":"0"}
+        plan = {op: context for op in ["101", "102", "103", "104"]}
+        def material(op, code, needed, separated, checked=False):
+            return dict(op=op,codigo=code,necessaria=D(needed),atendida=D(separated),
+                        conferencia="2026-11-30" if checked else "",lote="0012")
+        summary, details = calculate(
+            plan, set(), [
+                material("101", "A", "7", "4", True),
+                material("101", "A", "5", "4", True),
+                material("101", "B", "2", "3"),
+                material("101", "C", "3", "3"),
+                material("101", "D", "2.75", "1.50", True),
+                material("101", "E", "2", "0"),
+                material("102", "E", "3", "1", True),
+                material("103", "A", "4", "4", True),
+            ], {("101", "A"): D(4), ("101", "F"): D(50)}, {"101", "103"}, {},
+            {"101": D("48.90")}, prices={"A": D("10"), "B": D("10"),
+            "C": D("100"), "D": D("2.004"), "F": D("1000")})
+        box = summary.set_index("OP")
+        self.assertEqual(box.at["101","Valor previsto a separar"], D("42.505"))
+        self.assertEqual(money_text(box.at["101","Valor previsto a separar"]), "R$ 42,51")
+        self.assertEqual(box.at["101","Valor real"], D("48.90"))
+        self.assertEqual(box.at["101","Pend. separação"], 3)
+        self.assertIn("Previsto a separar", cost_summary(box.loc["101"]))
+        self.assertIn("R$ 42,51", cost_summary(box.loc["101"]))
+        self.assertIn("Previsto a separar", cost_summary(box.loc["102"]))
+        self.assertIn("<strong>—</strong>", cost_summary(box.loc["102"]))
+        self.assertNotIn("Previsto a separar", cost_summary(box.loc["103"]))
+        self.assertNotIn("Previsto a separar", cost_summary(box.loc["104"]))
+        self.assertEqual(details[details["Código"].eq("C")].iloc[0]["Pendência da demanda"], "Conferir 3")
+
 
     def test_open_demand_separate_from_real_issue_or_missing_reference(self):
         from pmp_issue_view import card_status, effective_total, filter_orders, order_issue_table
