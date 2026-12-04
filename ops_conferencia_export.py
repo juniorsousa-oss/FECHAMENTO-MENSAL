@@ -178,6 +178,10 @@ def _item_rows(source, *, has_ops, stale_ops=False):
                 if _item_rows(source, has_ops=has_ops) else [])
     if not _as_text(source.get("Código")):
         return [line("Validar antes", "Material sem código. Não lançar.", known_lots, review=checked)]
+    review = _as_text(source.get("Revisão de reporte"))
+    if review:
+        return [line("Validar antes", review, known_lots,
+                     review=_number(source.get("Quantidade a validar")))]
     if reported is not None and reported <= EPS:
         return ([line("Separar/conferir", pending + ". Ainda não é baixa.", known_lots)]
                 if pending else [])
