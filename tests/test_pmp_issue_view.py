@@ -148,8 +148,10 @@ for op in ("123","456"):
         self.assertFalse(app.exception)
         self.assertEqual(len(app.get("html")), 0)
         self.assertIn("&lt;teste&gt;", app.markdown[0].value)
+        self.assertEqual(app.button(key="fm_pmp_expand_123").label, "▾ Ver inconsistências")
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
+        self.assertEqual(app.button(key="fm_pmp_expand_123").label, "▴ Recolher")
         self.assertEqual(len(app.get("html")), 1)
         html = app.get("html")[0].value
         self.assertIn("ITEM-DIVERGENTE", html)
@@ -566,6 +568,8 @@ class TestMaterialReportGate(unittest.TestCase):
         self.assertEqual(table.index.tolist(), [first, second])
         self.assertEqual(table.at[first, "Conclusão"], "Separar 2")
         self.assertEqual(summary.at[0, "Inconsistências"], 1)
+        from pmp_issue_view import issue_count_label
+        self.assertEqual(issue_count_label(details), "1 divergência · 1 pendência de separação")
         wb = load_workbook(BytesIO(export_workbook(summary, details)))
         items_xlsx = list(wb["Materiais"].values)[4:]
         self.assertEqual(len(items_xlsx), 2)

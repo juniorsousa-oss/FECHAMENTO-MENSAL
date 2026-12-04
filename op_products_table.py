@@ -72,7 +72,7 @@ def _orientation_notes(details):
     return "".join(parts)
 
 
-def render_products_table(table):
+def render_products_table(table, *, count_label=""):
     """Uma única tabela sem truncar a conclusão, numeração nem lote."""
     if table.empty:
         return ""
@@ -100,10 +100,10 @@ def render_products_table(table):
             f'{notes}</div></td></tr>'
         )
     count = len(body)
-    shown = "1 item exibido" if count == 1 else f"{count} itens exibidos"
+    shown = count_label or ("1 item exibido" if count == 1 else f"{count} itens exibidos")
     return (
         '<div class="fm-prod"><div class="fm-prod-top">'
-        f'<strong>Produtos da OP</strong><span>{shown}</span></div>'
+        f'<strong>Produtos da OP</strong><span>{escape(shown)}</span></div>'
         '<div class="fm-prod-shell"><table role="table" aria-label="Produtos da OP">'
         f'<thead role="rowgroup"><tr role="row">{headers}</tr></thead>'
         f'<tbody role="rowgroup">{"".join(body)}</tbody></table></div></div>'

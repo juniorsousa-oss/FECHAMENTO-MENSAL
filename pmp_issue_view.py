@@ -815,7 +815,7 @@ def material_conclusion(issue, has_ops):
     return " · ".join(parts) or "Sem divergência"
 
 
-def order_issue_table(rows, has_ops, demand_open=False):
+def order_issue_rows(rows):
     needs_review = (pd.to_numeric(rows["Diferença"], errors="coerce").abs().gt(float(EPS))
                     | rows["Inconsistência"].eq("Baixa sem referência no Geral"))
     pending = rows.get("Pendência da demanda", pd.Series("", index=rows.index)).fillna("").ne("")
@@ -823,7 +823,43 @@ def order_issue_table(rows, has_ops, demand_open=False):
     report_review = rows.get("Revisão de reporte", pd.Series("", index=rows.index)).fillna("").ne("")
     needs_review |= pending | observation | report_review
     has_code = rows["Código"].astype("string").fillna("").str.strip().ne("")
-    issues = rows.loc[needs_review & has_code]
+    return rows.loc[needs_review & has_code]
+
+
+def issue_count_label(rows):
+    """Conta cada material exibido uma vez, pelo principal motivo da exibição."""
+    groups = (
+        ("divergência", "divergências"),
+        ("material sem referência", "materiais sem referência"),
+        ("revisão de reporte", "revisões de reporte"),
+        ("pendência de separação", "pendências de separação"),
+        ("pendência de conferência", "pendências de conferência"),
+        ("observação", "observações"),
+    )
+    counts = [0] * len(groups)
+    for issue in order_issue_rows(rows).to_dict("records"):
+        pending = str(issue.get("Pendência da demanda", "")).split(" · ")
+        review = issue.get("Revisão de reporte")
+        if str(issue.get("Inconsistência", "")) == "Baixa sem referência no Geral":
+            kind = 1
+        elif pd.notna(issue["Diferença"]) and abs(issue["Diferença"]) > float(EPS):
+            kind = 0
+        elif isinstance(review, str) and review:
+            kind = 2
+        elif any(step.startswith("Separar ") for step in pending):
+            kind = 3
+        elif any(step.startswith("Conferir ") for step in pending):
+            kind = 4
+        else:
+            kind = 5
+        counts[kind] += 1
+    return " · ".join(
+        f"{count} {labels[0 if count == 1 else 1]}" for labels, count in zip(groups, counts) if count
+    )
+
+
+def order_issue_table(rows, has_ops, demand_open=False):
+    issues = order_issue_rows(rows)
     records = []
     for _, issue in issues.iterrows():
         records.append({
@@ -895,7 +931,7 @@ def render_card(row, details, positions):
             counts.markdown(f'<div class="fm-op-counts">{counters}</div>', unsafe_allow_html=True)
             closed_label = "▾ Ver demanda" if demand_open else "▾ Ver inconsistências"
             action.button(
-                f'{"▴ Recolher" if is_open else closed_label} · OP {op}',
+                "▴ Recolher" if is_open else closed_label,
                 key=f"fm_pmp_expand_{op}", on_click=_toggle_card, args=(op,),
             )
         if not is_open:
@@ -906,7 +942,7 @@ def render_card(row, details, positions):
         rows = details.iloc[positions.get(op, [])]
         table = order_issue_table(rows, not row["Sem referência OPS"], demand_open)
         if not table.empty:
-            st.html(render_products_table(table))
+            st.html(render_products_table(table, count_label=issue_count_label(rows)))
         elif row["Sem referência Geral"] or row["Sem referência OPS"]:
             missing = " e ".join(
                 name for absent, name in (
@@ -968,9 +1004,16 @@ CARD_STYLE = """
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{
  grid-column:span 4;
 }
-[class*="st-key-fm_issue_row_"] [data-testid="stButton"]{display:flex;justify-content:flex-end}
+[class*="st-key-fm_issue_row_"]{padding-bottom:12px}
+[class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{align-items:center}
+[class*="st-key-fm_issue_row_"] [data-testid="stColumn"]:last-child [data-testid="stElementContainer"]{
+ width:100%!important;
+}
+[class*="st-key-fm_issue_row_"] [data-testid="stButton"]{
+ width:100%;display:flex;justify-content:flex-end;
+}
 [class*="st-key-fm_issue_row_"] button{
- max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;
+ width:min(100%,13rem);min-height:2.5rem;height:auto;white-space:normal;overflow-wrap:anywhere;
 }
 @container (max-width:740px){
  .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
@@ -990,6 +1033,7 @@ CARD_STYLE = """
 @container (max-width:540px){
  [class*="st-key-fm_issue_row_"] button{width:100%}
 }
+.fm-prod-top{flex-wrap:wrap}
 .fm-op-card{color:#222932}
 .fm-op-card .fm-op-heading strong{color:#151a20}
 .fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) fit-content(62%);gap:.85rem;align-items:start}
