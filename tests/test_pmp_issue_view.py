@@ -257,10 +257,17 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
         self.assertEqual(len(app.dataframe), 0)
         self.assertEqual(len(app.radio), 1)
         self.assertEqual([x.label for x in app.get("expander")],
-                         ["Atualizar bases", "Exportar relatório"])
+                         ["Filtros", "Atualizar bases", "Exportar relatório"])
         self.assertTrue(any("Relatório de OPs V7" in x.value
-                            for x in app.get("expander")[0].caption))
+                            for x in app.get("expander")[1].caption))
         self.assertFalse(any("TES" in x.value for x in app.caption))
+        filters = app.get("expander")[0]
+        self.assertFalse(filters.proto.expanded)
+        self.assertEqual(filters.text_input(key="fm_pmp_query").label,
+                         "Pesquisar OP, cliente ou descrição")
+        self.assertEqual(filters.selectbox(key="fm_pmp_mode_v2").label, "Exibir OPs")
+        self.assertEqual(len(filters.radio), 1)
+        self.assertEqual(len(filters.date_input), 1)
         date_filter = app.date_input(key="fm_pmp_period")
         date_mode = app.radio(key="fm_pmp_period_mode")
         self.assertEqual(len(app.date_input), 1)
@@ -310,7 +317,7 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
         self.assertFalse(app.exception)
         self.assertTrue(any("Nenhuma OP" in x.value for x in app.info))
         self.assertEqual([x.label for x in app.get("expander")],
-                         ["Atualizar bases", "Exportar relatório"])
+                         ["Filtros", "Atualizar bases", "Exportar relatório"])
 
 
     def test_footer_arrows_page_forward_and_back(self):
