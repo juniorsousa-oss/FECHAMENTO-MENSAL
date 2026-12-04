@@ -870,16 +870,35 @@ def cost_summary(row):
     return '<div class="fm-op-costs" aria-label="Valores da OP">' + "".join(values) + '</div>'
 
 
+def count_grid(values):
+    """Usa a mesma ordem e a mesma grade nos totais e nos cartões."""
+    counters = "".join(
+        f'<span><strong>{format_count(values[field])}</strong><small>{label}</small></span>'
+        for label, field in METRICS
+    )
+    return f'<div class="fm-op-counts">{counters}</div>'
+
+
+def render_summary(view):
+    total = escape(money_text(effective_total(view["Valor real"])))
+    with st.container(border=True, key="fm_issue_summary"):
+        st.markdown(
+            '<div class="fm-op-summary"><div class="fm-op-summary-top">'
+            '<strong>Resumo das OPs</strong>'
+            '<div class="fm-op-summary-total" '
+            'title="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.">'
+            f'<small>Baixa efetiva total</small><strong>{total}</strong></div></div>'
+            f'{count_grid(view[[field for _, field in METRICS]].sum())}</div>',
+            unsafe_allow_html=True,
+        )
+
+
 def render_card(row, details, positions):
     op = row["OP"]
     status, badge = card_status(row)
     is_open = st.session_state.get(OPEN_CARD) == op
     demand_open = bool(row.get("Demanda em aberto", False))
     with st.container(border=True, key=f"fm_issue_card_{op}"):
-        counters = "".join(
-            f'<span><strong>{format_count(row[key])}</strong><small>{label}</small></span>'
-            for label, key in METRICS
-        )
         st.markdown(
             f'<div class="fm-op-card"><div class="fm-op-top"><div><div class="fm-op-heading">'
             f'<strong>OP {escape(str(op))}</strong>'
@@ -889,7 +908,7 @@ def render_card(row, details, positions):
             f'<div class="fm-op-report" title="Primeira data de emissão da OP no Relatório de OPs.">Reporte: '
             f'{escape(display_day(row.get("Data de reporte", "")))}</div></div>'
             f'{cost_summary(row)}</div>'
-            f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
+            f'{count_grid(row)}</div>', unsafe_allow_html=True,
         )
         with st.container(key=f"fm_issue_select_{op}"):
             closed_label = "▾ Ver demanda" if demand_open else "▾ Ver inconsistências"
@@ -945,20 +964,14 @@ CARD_STYLE = """
  background:#fff;border:1px solid #aeb7be;border-radius:12px;
  box-shadow:0 2px 5px #19273612;
 }
-.st-key-fm_issue_summary [data-testid="stMetric"]{min-width:0;text-align:left}
-.st-key-fm_issue_summary [data-testid="stMetricValue"]{
- font-size:clamp(1.05rem,2vw,1.6rem);white-space:normal;overflow-wrap:anywhere;
- font-variant-numeric:tabular-nums;
-}
-@media(max-width:900px){
- .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
-  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem 1rem!important;
- }
- .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
-  min-width:0!important;width:auto!important;
- }
- .st-key-fm_issue_summary [data-testid="stColumn"]:last-child{grid-column:1/-1}
-}
+.fm-op-card,.fm-op-summary{container-type:inline-size;color:#222932}
+.fm-op-summary-top{display:flex;align-items:center;justify-content:space-between;gap:.45rem .85rem;flex-wrap:wrap;margin-bottom:.55rem}
+.fm-op-summary-top>strong{color:#151a20;font-size:1.08rem}
+.fm-op-summary-total{margin-inline-start:auto;min-width:0;max-width:100%;padding:.38rem .62rem;
+ border:1px solid #292e35;border-radius:8px;background:#292e35;color:#fff;text-align:right}
+.fm-op-summary-total small,.fm-op-summary-total strong{display:block}
+.fm-op-summary-total small{font-size:.75rem;font-weight:650}
+.fm-op-summary-total strong{font-size:1.08rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 /* Reserva espaço para a ação separadamente dos indicadores, aberta ou fechada. */
 [class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"]{
  box-sizing:border-box;width:100%;min-width:0;flex-shrink:0;
@@ -970,7 +983,6 @@ CARD_STYLE = """
 @media(max-width:540px){
  [class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"] button{width:100%}
 }
-.fm-op-card{color:#222932}
 .fm-op-card .fm-op-heading strong{color:#151a20}
 .fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) fit-content(62%);gap:.85rem;align-items:start}
 .fm-op-costs{display:flex;flex-wrap:wrap;gap:.48rem;text-align:right;justify-content:flex-end}
@@ -994,10 +1006,11 @@ CARD_STYLE = """
 .fm-op-page{text-align:center;font-size:.85rem}
 .fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 .5rem}
 .fm-op-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
-.fm-op-counts span{border-top:1px solid #bdc7ce;padding:.4rem .5rem .34rem;background:#f2f4f6;border-radius:0 0 6px 6px}
+.fm-op-counts span{border-top:1px solid #bdc7ce;padding:.4rem .5rem .34rem;min-width:0;overflow-wrap:anywhere;background:#f2f4f6;border-radius:0 0 6px 6px}
 .fm-op-counts strong{color:#18212a;font-size:1.04rem;font-variant-numeric:tabular-nums}
 .fm-op-counts small{display:block;font-size:.75rem;color:#39434e}
-@media(max-width:540px){.fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container (max-width:540px){.fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container (max-width:335px){.fm-op-summary-total{margin-inline-start:0;text-align:left}}
 </style>
 """
 
@@ -1098,12 +1111,7 @@ def render_view():
         st.session_state["fm_pmp_page"] = 1
         st.session_state[OPEN_CARD] = None
     st.html(CARD_STYLE)
-    with st.container(border=True, key="fm_issue_summary"):
-        cols = st.columns([1, 1, 1, 1, 1.55])
-        for col, (label, field) in zip(cols, METRICS):
-            col.metric(label, format_count(view[field].sum()))
-        cols[-1].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
-                        help="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.")
+    render_summary(view)
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
         source_controls(tokens, price_token)
