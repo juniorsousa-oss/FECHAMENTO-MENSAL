@@ -9,21 +9,22 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 
 import setta_excel as brand
 
 MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 FILENAME = "SETTA - Conferencia de Baixas.xlsx"
 QUANTITY = "#,##0.######"
-COUNT = "#,##0"
+COUNT = '#,##0;[Red](#,##0);"–"'
 MONEY = '"R$" #,##0.00;[Red]("R$" #,##0.00)'
 DATE = "dd/mm/yyyy"
 PERCENT = "0.00%"
 
 # Rótulo na planilha, chave do modelo, largura em caracteres e formato nativo.
 OP_COLUMNS = (
-    ("OP", "OP", 16, "@"), ("Cliente", "Cliente", 25, "@"),
-    ("Projeto", "Descrição", 31, "@"),
+    ("OP", "OP", 16, "@"), ("Cliente", "Cliente", 30, "@"),
+    ("Projeto", "Descrição", 40, "@"),
     ("Faturamento", "DT FAT.", 15, DATE),
     ("Itens: falta baixar", "Falta baixar", 15, COUNT),
     ("Itens: baixa a maior", "Baixa a maior", 15, COUNT),
@@ -34,18 +35,21 @@ OP_COLUMNS = (
 )
 ITEM_COLUMNS = (
     ("OP", "OP", 15, "@"), ("Código", "Código", 12, "@"),
-    ("Material", "Material", 33, "@"),
+    ("Material", "Material", 51, "@"),
     ("Ação", "Ação", 20, "@"),
-    ("Lote", "Lote", 12, "@"), ("UM", "Unidade", 7, "@"),
+    ("Lote", "Lote", 14, "@"), ("UM", "Unidade", 7, "@"),
     ("Falta baixar", "Falta baixar", 11, QUANTITY),
     ("Baixa a maior", "Baixa a maior", 12, QUANTITY),
     ("Qtd. a validar", "Qtd. a validar", 13, QUANTITY),
-    ("Conclusão", "Conclusão", 47, "@"),
+    ("Conclusão", "Conclusão", 64, "@"),
 )
 ACTIONS = ("Falta baixar", "Baixa a maior", "Validar antes", "Separar/conferir")
 TONE = {"Falta baixar": "warning", "Baixa a maior": "danger", "Validar antes": "info",
         "Separar/conferir": "body"}
 EPS = 0.000001
+OP_BANDS = (("Identificação da OP", 4), ("Situação dos materiais", 4), ("Valores de baixa", 2))
+ITEM_BANDS = (("Identificação do material", 3), ("Tratativa", 3),
+              ("Quantidades por lote", 3), ("Orientação", 1))
 
 
 def _display_day(value):
@@ -73,16 +77,34 @@ def _value(raw, fmt, key):
     return number / 100 if fmt == PERCENT else number
 
 
-def _worksheet(book, name, columns, context, freeze):
+def _worksheet(book, name, columns, bands, context, freeze):
     ws = book.create_sheet(name)
     ws.freeze_panes = f"{freeze}{brand.HEADER_ROW + 1}"
     for index, (_, _, width, _) in enumerate(columns, 1):
         ws.column_dimensions[get_column_letter(index)].width = width
-    for row in (1, 2, 3, brand.HEADER_ROW):
-        # In write-only mode these dimensions must be defined before appending.
-        ws.row_dimensions[row].height = {1: 36, 2: 23, 3: 7}.get(row, 34)
     ws.sheet_view.zoomScale = 90
-    brand.banner(ws, f"Conferência de baixas  /  {name}", len(columns), context, streaming=True)
+    ws.row_dimensions[3].height = 21
+    ws.row_dimensions[brand.HEADER_ROW].height = 31
+    ws.print_title_rows = f"1:{brand.HEADER_ROW}"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = Worksheet.PAPERSIZE_A3
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.oddFooter.right.text = "Página &P de &N"
+    brand.banner(ws, f"Conferência de baixas  /  {name}", len(columns), context,
+                 streaming=True, spacer=False)
+    ws.sheet_format.defaultRowHeight = 24
+    sections = []
+    for label, span in bands:
+        start = len(sections) + 1
+        for offset in range(span):
+            cell = WriteOnlyCell(ws, label.upper() if offset == 0 else None)
+            brand.apply(cell, "total", horizontal="center")
+            sections.append(cell)
+        if span > 1:
+            ws.merged_cells.add(f"{get_column_letter(start)}3:{get_column_letter(start + span - 1)}3")
+    ws.append(sections)
     header = []
     for label, _, _, _ in columns:
         cell = WriteOnlyCell(ws, label)
@@ -96,7 +118,7 @@ def _append(ws, columns, values, severity, row_number, styled_key):
     shade = brand.ZEBRA if row_number % 2 == 0 else brand.WHITE
     kind = {"danger": "warning", "warning": "attention", "info": "group"}.get(severity, "body")
     cells = []
-    height = 22
+    height = 24
     for _, key, width, fmt in columns:
         value = _value(values.get(key), fmt, key)
         cell = WriteOnlyCell(ws, value)
@@ -107,14 +129,17 @@ def _append(ws, columns, values, severity, row_number, styled_key):
         wrap = isinstance(value, str) and (len(value) > width - 4 or "\n" in value)
         highlight = (kind if key == styled_key else
                      "attention" if key == "Falta baixar" and value else
-                     "warning" if key == "Baixa a maior" and value else "body")
+                     "warning" if key == "Baixa a maior" and value else
+                     "group" if key == "Qtd. a validar" and value else
+                     "body")
+        identifier = key in ("OP", "Código", "Lote", "Unidade")
         brand.apply(cell, highlight, shade=shade,
-                    horizontal="left" if fmt == "@" else "center" if fmt == DATE else "right",
+                    horizontal="center" if identifier or fmt == DATE else "left" if fmt == "@" else "right",
                     multiline=wrap)
         if wrap:
-            height = max(height, brand.row_height(value, width, indent=1))
+            height = max(height, brand.row_height(value, width, indent=0 if identifier else 1) - 4)
         cells.append(cell)
-    if height > 22:
+    if height > 24:
         ws.row_dimensions[row_number].height = height
     ws.append(cells)
 
@@ -240,8 +265,8 @@ def export_workbook(view, details, *, card_status=None, material_conclusion=None
     """Gera a lista de ação dos filtros; quantidades no resumo contam materiais, não unidades."""
     output = BytesIO()
     book = Workbook(write_only=True)
-    ws_ops = _worksheet(book, "OPs Geral", OP_COLUMNS, context, "B")
-    ws_items = _worksheet(book, "Materiais", ITEM_COLUMNS, context, "C")
+    ws_ops = _worksheet(book, "OPs Geral", OP_COLUMNS, OP_BANDS, context, "B")
+    ws_items = _worksheet(book, "Materiais", ITEM_COLUMNS, ITEM_BANDS, context, "C")
     selected = details.loc[details["OP"].isin(view["OP"])]
     groups = selected.groupby("OP", sort=False).indices
     item_lists = {action: [] for action in ACTIONS}
