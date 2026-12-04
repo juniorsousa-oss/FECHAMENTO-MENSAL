@@ -22,7 +22,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 5
+VIEW_SCHEMA = 6
 
 
 def parse_plan(matrix):
@@ -277,6 +277,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         discrepancies = 0
         has_open_demand = False
         unmatched_issues = 0
+        separation_estimate = None
         if op in conflicts:
             alerts.add("Conflito no PMP")
         if not total:
@@ -342,6 +343,12 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             pending_steps = []
             if valid and separation_gap > EPS:
                 pending_steps.append(f"Separar {_format_quantity(separation_gap)}")
+                price = prices.get(r["codigo"])
+                if price is not None:
+                    # Usa a falta deste material, não o saldo total da OP
+                    # nem a quantidade que falta conferir ou baixar.
+                    subtotal = separation_gap * Decimal(str(price))
+                    separation_estimate = (separation_estimate or ZERO) + subtotal
             if valid and confirmation_gap > EPS:
                 pending_steps.append(f"Conferir {_format_quantity(confirmation_gap)}")
             has_open_demand |= bool(pending_steps)
@@ -389,6 +396,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Data de reporte": dates[-1] if dates else "", "Datas de reporte": dates,
             "Valor previsto": forecast, "Materiais sem preço": unpriced,
             "Valor real": actual, "Movimentos sem custo": cost_gaps,
+            "Valor previsto a separar": separation_estimate,
             "Itens totais": total if total else None,
             "Separados": sep if total else None, "Conferidos": conf if total else None,
             "Baixados": low if total else None, "% baixa": round(100*low/total, 2) if total else None,
@@ -766,7 +774,15 @@ def cost_summary(row):
     ):
         cents = money_text(row.get(field))
         values.append(f'<div title="{hint}"><small>{label}</small><strong>{cents}</strong></div>')
-    return '<div class="fm-op-costs" aria-label="Valor de baixa">' + "".join(values) + '</div>'
+    pending = row.get("Pend. separação")
+    if pd.notna(pending) and pending > 0:
+        cents = money_text(row.get("Valor previsto a separar"))
+        values.append(
+            '<div class="fm-op-cost-pending" title="Quantidade ainda não separada por material, '
+            'pelo último preço de compra do Cadastro.">'
+            f'<small>Previsto a separar</small><strong>{cents}</strong></div>'
+        )
+    return '<div class="fm-op-costs" aria-label="Valores da OP">' + "".join(values) + '</div>'
 
 
 def render_card(row, details, positions):
@@ -844,13 +860,14 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
 CARD_STYLE = """
 <style>
 .fm-op-card {color:inherit}
-.fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.85rem;align-items:start}
+.fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) fit-content(62%);gap:.85rem;align-items:start}
 .fm-op-costs{display:flex;flex-wrap:wrap;gap:.8rem;text-align:right;justify-content:flex-end}
 .fm-op-costs>div{min-width:7.2rem;padding:.32rem .55rem;border:1px solid #869ab34a;border-radius:8px}
+.fm-op-costs>.fm-op-cost-pending{background:#fff4d3;border-color:#eacb6b;color:#5d4305}
 .fm-op-costs small,.fm-op-costs span{display:block;font-size:.68rem}
 .fm-op-costs strong{display:block;font-size:.90rem;white-space:nowrap}
 .fm-op-costs span{padding-top:.12rem}
-@media(max-width:640px){.fm-op-top{grid-template-columns:minmax(0,1fr)}
+@media(max-width:750px){.fm-op-top{grid-template-columns:minmax(0,1fr)}
  .fm-op-costs{justify-content:flex-start;text-align:left;margin-bottom:.55rem}}
 
 .fm-op-heading{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
