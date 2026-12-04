@@ -291,18 +291,31 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
                          {"fm_pmp_expand_123", "fm_pmp_expand_456"})
         date_filter.set_value(()).run()
         date_mode.set_value("Faturamento").run()
-        self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
-                         ["R$ 52,80"])
+        from bs4 import BeautifulSoup
+
+        def summary_and_cards():
+            blocks = [BeautifulSoup(block.value, "html.parser") for block in app.markdown
+                      if 'class="fm-op-counts"' in block.value]
+            self.assertTrue(blocks[0].select_one(".fm-op-summary"))
+            for block in blocks:
+                self.assertEqual(
+                    [el.get_text() for el in block.select(".fm-op-counts > span > small")],
+                    ["Solicitados", "Separados", "Conferidos", "Baixados"],
+                )
+            self.assertFalse(blocks[0].select(".fm-op-counts .fm-op-summary-total"))
+            self.assertEqual(blocks[0].select_one(".fm-op-summary-total small").get_text(),
+                             "Baixa efetiva total")
+            return blocks[0].select_one(".fm-op-summary-total strong").get_text(), len(blocks)
+
+        self.assertEqual(summary_and_cards(), ("R$ 52,80", 3))
         date_filter.set_value((date(2026,11,18),date(2026,11,18))).run()
         self.assertFalse(app.exception)
         self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
                          ["fm_pmp_expand_123"])
         self.assertTrue(any("29/11/2026" in block.value for block in app.markdown))
-        self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
-                         ["R$ 21,20"])
+        self.assertEqual(summary_and_cards(), ("R$ 21,20", 2))
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
-        from bs4 import BeautifulSoup
         markup = next(node.value for node in app.get("html") if 'class="fm-prod"' in node.value)
         table = BeautifulSoup(markup, "html.parser").find("table")
         self.assertEqual([h.get_text() for h in table.select("thead th")], [
