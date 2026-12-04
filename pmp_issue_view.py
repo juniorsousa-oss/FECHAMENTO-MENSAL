@@ -984,11 +984,14 @@ CARD_STYLE = """
 }
 /* Mesmas guias do resumo e dos quatro indicadores de cada OP.
    A quinta coluna é exclusiva do total geral, sem mudar a aparência. */
-.st-key-fm_issue_summary,[class*="st-key-fm_issue_card_"]{container-type:inline-size}
+.st-key-fm_issue_summary,[class*="st-key-fm_issue_card_"]{
+ container-type:inline-size;--fm-op-grid-gap:.55rem;--fm-op-action-weight:1.55;
+}
+[class*="st-key-fm_issue_card_"]{--fm-op-action-width:13rem}
 .st-key-fm_issue_summary [data-testid="stHorizontalBlock"],
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{
  display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.55fr);
- gap:.55rem!important;
+ gap:var(--fm-op-grid-gap)!important;
 }
 .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"],
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
@@ -1014,7 +1017,7 @@ CARD_STYLE = """
  width:100%;display:flex;justify-content:flex-start;
 }
 [class*="st-key-fm_issue_row_"] button{
- width:min(100%,13rem);min-height:2.5rem;height:auto;white-space:normal;overflow-wrap:anywhere;
+ width:min(100%,var(--fm-op-action-width));min-height:2.5rem;height:auto;white-space:normal;overflow-wrap:anywhere;
 }
 @container (max-width:740px){
  .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
@@ -1039,6 +1042,13 @@ CARD_STYLE = """
 .fm-op-card{color:#222932}
 .fm-op-card .fm-op-heading strong{color:#151a20}
 .fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) fit-content(62%);gap:.85rem;align-items:start}
+@container (width > 740px){
+ /* Reserva somente a parte da quinta coluna depois da borda do botão. */
+ .fm-op-top{padding-inline-end:max(0px,calc(
+  (100% - 4 * var(--fm-op-grid-gap)) * var(--fm-op-action-weight)
+  / (4 + var(--fm-op-action-weight)) - var(--fm-op-action-width)
+ ))}
+}
 .fm-op-costs{display:flex;flex-wrap:wrap;gap:.48rem;text-align:right;justify-content:flex-end}
 .fm-op-costs>div{min-width:7.2rem;padding:.39rem .62rem;border:1px solid #bdc7ce;border-radius:8px;background:#eef1f4}
 .fm-op-costs>.fm-op-cost-real{background:#292e35;border-color:#292e35;color:#fff}
