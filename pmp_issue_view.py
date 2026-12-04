@@ -888,12 +888,13 @@ def render_card(row, details, positions):
             f'{escape(plain(row["Descrição"]))}</div>'
             f'<div class="fm-op-report" title="Primeira data de emissão da OP no Relatório de OPs.">Reporte: '
             f'{escape(display_day(row.get("Data de reporte", "")))}</div></div>'
-            f'{cost_summary(row)}</div>'
-            f'<div class="fm-op-counts">{counters}</div></div>', unsafe_allow_html=True,
+            f'{cost_summary(row)}</div></div>', unsafe_allow_html=True,
         )
-        with st.container(key=f"fm_issue_select_{op}"):
+        with st.container(key=f"fm_issue_row_{op}"):
+            counts, action = st.columns([4, 1.55], vertical_alignment="center")
+            counts.markdown(f'<div class="fm-op-counts">{counters}</div>', unsafe_allow_html=True)
             closed_label = "▾ Ver demanda" if demand_open else "▾ Ver inconsistências"
-            st.button(
+            action.button(
                 f'{"▴ Recolher" if is_open else closed_label} · OP {op}',
                 key=f"fm_pmp_expand_{op}", on_click=_toggle_card, args=(op,),
             )
@@ -947,12 +948,14 @@ CARD_STYLE = """
 }
 /* Mesmas guias do resumo e dos quatro indicadores de cada OP.
    A quinta coluna é exclusiva do total geral, sem mudar a aparência. */
-.st-key-fm_issue_summary,.fm-op-card{container-type:inline-size}
-.st-key-fm_issue_summary [data-testid="stHorizontalBlock"],.fm-op-counts{
+.st-key-fm_issue_summary,[class*="st-key-fm_issue_card_"]{container-type:inline-size}
+.st-key-fm_issue_summary [data-testid="stHorizontalBlock"],
+[class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{
  display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.55fr);
  gap:.55rem!important;
 }
-.st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
+.st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"],
+[class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
  min-width:0!important;width:auto!important;
 }
 .st-key-fm_issue_summary [data-testid="stMetric"]{
@@ -962,24 +965,30 @@ CARD_STYLE = """
  font-size:clamp(1.05rem,2vw,1.6rem);white-space:normal;overflow-wrap:anywhere;
  font-variant-numeric:tabular-nums;
 }
+[class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{
+ grid-column:span 4;
+}
+[class*="st-key-fm_issue_row_"] [data-testid="stButton"]{display:flex;justify-content:flex-end}
+[class*="st-key-fm_issue_row_"] button{
+ max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;
+}
 @container (max-width:740px){
- .st-key-fm_issue_summary [data-testid="stHorizontalBlock"],.fm-op-counts{
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
   grid-template-columns:repeat(2,minmax(0,1fr));
  }
  .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:last-child{
   grid-column:1/-1;
  }
+ [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{
+  grid-template-columns:minmax(0,1fr);
+ }
+ [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{
+  grid-column:1;
+ }
+ .fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }
-/* Reserva espaço para a ação separadamente dos indicadores, aberta ou fechada. */
-[class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"]{
- box-sizing:border-box;width:100%;min-width:0;flex-shrink:0;
- margin-block-start:.44rem;padding-block-start:.56rem;border-block-start:1px solid #d7dde2;
-}
-[class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"] button{
- max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;
-}
-@media(max-width:540px){
- [class*="st-key-fm_issue_card_"] [class*="st-key-fm_issue_select_"] button{width:100%}
+@container (max-width:540px){
+ [class*="st-key-fm_issue_row_"] button{width:100%}
 }
 .fm-op-card{color:#222932}
 .fm-op-card .fm-op-heading strong{color:#151a20}
@@ -1003,7 +1012,8 @@ CARD_STYLE = """
 .fm-op-warning{background:#fff3d1;color:#745100}
 .fm-op-ok{background:#e7f6ed;color:#215e46}
 .fm-op-page{text-align:center;font-size:.85rem}
-.fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 .5rem}
+.fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 0}
+.fm-op-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
 .fm-op-counts span{border-top:1px solid #bdc7ce;padding:.4rem .5rem .34rem;background:#f2f4f6;border-radius:0 0 6px 6px}
 .fm-op-counts strong{color:#18212a;font-size:1.04rem;font-variant-numeric:tabular-nums}
 .fm-op-counts small{display:block;font-size:.75rem;color:#39434e}
