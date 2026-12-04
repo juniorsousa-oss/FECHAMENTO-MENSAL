@@ -791,7 +791,9 @@ def cost_summary(row):
         ("Baixa real", "Valor real", "Soma dos valores de baixa registrados no OPS."),
     ):
         cents = money_text(row.get(field))
-        values.append(f'<div title="{hint}"><small>{label}</small><strong>{cents}</strong></div>')
+        kind = "real" if field == "Valor real" else "planned"
+        values.append(f'<div class="fm-op-cost-{kind}" title="{hint}">'
+                      f'<small>{label}</small><strong>{cents}</strong></div>')
     pending = row.get("Pend. separação")
     if pd.notna(pending) and pending > 0:
         cents = money_text(row.get("Valor previsto a separar"))
@@ -808,7 +810,7 @@ def render_card(row, details, positions):
     status, badge = card_status(row)
     is_open = st.session_state.get(OPEN_CARD) == op
     demand_open = bool(row.get("Demanda em aberto", False))
-    with st.container(border=True):
+    with st.container(border=True, key=f"fm_issue_card_{op}"):
         counters = "".join(
             f'<span><strong>{format_count(row[key])}</strong><small>{label}</small></span>'
             for label, key in METRICS
@@ -877,29 +879,37 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
 
 CARD_STYLE = """
 <style>
-.fm-op-card {color:inherit}
+[class*="st-key-fm_issue_card_"] {
+ background:#fff;border:1px solid #aeb7be;border-radius:12px;
+ box-shadow:0 2px 5px #19273612;
+}
+.fm-op-card{color:#222932}
+.fm-op-card .fm-op-heading strong{color:#151a20}
 .fm-op-top{display:grid;grid-template-columns:minmax(0,1fr) fit-content(62%);gap:.85rem;align-items:start}
-.fm-op-costs{display:flex;flex-wrap:wrap;gap:.8rem;text-align:right;justify-content:flex-end}
-.fm-op-costs>div{min-width:7.2rem;padding:.32rem .55rem;border:1px solid #869ab34a;border-radius:8px}
+.fm-op-costs{display:flex;flex-wrap:wrap;gap:.48rem;text-align:right;justify-content:flex-end}
+.fm-op-costs>div{min-width:7.2rem;padding:.39rem .62rem;border:1px solid #bdc7ce;border-radius:8px;background:#eef1f4}
+.fm-op-costs>.fm-op-cost-real{background:#292e35;border-color:#292e35;color:#fff}
 .fm-op-costs>.fm-op-cost-pending{background:#fff4d3;border-color:#eacb6b;color:#5d4305}
-.fm-op-costs small,.fm-op-costs span{display:block;font-size:.68rem}
-.fm-op-costs strong{display:block;font-size:.90rem;white-space:nowrap}
+.fm-op-costs small,.fm-op-costs span{display:block;font-size:.75rem;font-weight:650}
+.fm-op-costs strong{display:block;font-size:.96rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fm-op-costs>.fm-op-cost-real strong{font-size:1.08rem}
 .fm-op-costs span{padding-top:.12rem}
 @media(max-width:750px){.fm-op-top{grid-template-columns:minmax(0,1fr)}
  .fm-op-costs{justify-content:flex-start;text-align:left;margin-bottom:.55rem}}
 
 .fm-op-heading{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
-.fm-op-heading strong{font-size:1.08rem;letter-spacing:.015em}
+.fm-op-heading strong{font-size:1.18rem;font-weight:750;letter-spacing:.015em}
 .fm-op-client{font-size:.85rem;margin:.25rem 0 .55rem;overflow-wrap:anywhere}
-.fm-op-badge{border-radius:999px;padding:.15rem .55rem;font-weight:650;font-size:.76rem}
+.fm-op-badge{border:1px solid currentColor;border-radius:999px;padding:.16rem .55rem;font-weight:700;font-size:.76rem}
 .fm-op-danger{background:#fff0ec;color:#942e23}
 .fm-op-warning{background:#fff3d1;color:#745100}
 .fm-op-ok{background:#e7f6ed;color:#215e46}
 .fm-op-page{text-align:center;font-size:.85rem}
 .fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 .5rem}
 .fm-op-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem}
-.fm-op-counts span{border-top:1px solid #869ab34a;padding:.38rem 0 .05rem}
-.fm-op-counts small{display:block;font-size:.73rem}
+.fm-op-counts span{border-top:1px solid #bdc7ce;padding:.4rem .5rem .34rem;background:#f2f4f6;border-radius:0 0 6px 6px}
+.fm-op-counts strong{color:#18212a;font-size:1.04rem;font-variant-numeric:tabular-nums}
+.fm-op-counts small{display:block;font-size:.75rem;color:#39434e}
 @media(max-width:540px){.fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 """

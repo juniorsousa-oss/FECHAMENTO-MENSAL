@@ -505,9 +505,22 @@ class ProductTableTest(unittest.TestCase):
         self.assertIn("1.234,010002", s.select_one(".fm-prod-q0").get_text())
         self.assertIn("—", s.select("tbody tr")[-1].select_one(".fm-prod-q3").get_text())
         self.assertEqual([x.get_text() for x in s.select("tbody tr")[0].select(".fm-prod-note")],
-                         ["Lote(s): 01 (falta 1); 02 (falta 6)", "Outro lote já baixado"])
-        self.assertEqual(s.select_one(".fm-prod-open .fm-prod-note").get_text(), "Separar 8")
+                         ["Lote: 01 (falta 1)", "Lote: 02 (falta 6)", "Outro lote já baixado"])
+        self.assertEqual(s.select_one(".fm-prod-open .fm-prod-badge").get_text(), "Separar 8")
         pd.testing.assert_frame_equal(df, original)
+
+    def test_orientation_prioritizes_actions_without_repeating_card_status(self):
+        df = pd.DataFrame([
+            ("001", "Material", 12, 9, 8, 7, "Separar 3 · Conferir 1"),
+            ("002", "Material", 4, 3, 2, 1,
+             "Falta de baixa: 1 · Lote(s) OPS: L001; L002 · Pendência apontada no Geral: Separar 1"),
+        ], columns=COLUMNS)
+        soup = BeautifulSoup(render_products_table(df), "html.parser")
+        a, b = soup.select(".fm-prod-orientation")
+        self.assertEqual([n.get_text() for n in a.select(".fm-prod-badge")], ["Separar 3", "Conferir 1"])
+        self.assertNotIn("Demanda em aberto", a.get_text())
+        self.assertEqual([n.get_text() for n in b.select(".fm-prod-lot")], ["Lote OPS: L001", "Lote OPS: L002"])
+        self.assertEqual(b.select_one(".fm-prod-next").get_text(), "Também pendente: Separar 1")
 
     def test_source_data_is_text_not_markup(self):
         df = pd.DataFrame([("<img src=x>", "<em>Descrição</em>", 5, 5, 5, 3,

@@ -213,8 +213,8 @@ body:has(.setta-shell-marker) [data-testid="stMain"] button[data-testid*="primar
 .fm-prod table{width:100%;border:0;border-collapse:separate;border-spacing:0;table-layout:fixed;font:inherit;line-height:1.45;margin:0}
 .fm-prod th,.fm-prod td{padding:.65rem .65rem;border:0;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .fm-prod thead th{position:sticky;top:0;z-index:1;background:#292a2c;color:#fff;font-size:.75rem;font-weight:700;box-shadow:inset 0 -2px #ffbb00}
-.fm-prod .fm-prod-h-0{width:7.4rem}.fm-prod .fm-prod-h-1{width:23%}
-.fm-prod .fm-prod-h-2,.fm-prod .fm-prod-h-3,.fm-prod .fm-prod-h-4,.fm-prod .fm-prod-h-5{width:5.2rem;text-align:right}
+.fm-prod .fm-prod-h-0{width:6.35rem}.fm-prod .fm-prod-h-6{width:28%}
+.fm-prod .fm-prod-h-2,.fm-prod .fm-prod-h-3,.fm-prod .fm-prod-h-4,.fm-prod .fm-prod-h-5{width:5.15rem;text-align:right}
 .fm-prod tbody tr{--fm-prod-tint:#eef1f4;--fm-prod-fg:#39434e;--fm-prod-stripe:#8c949c;background:#fff}
 .fm-prod tbody tr:nth-child(even){background:#f6f7f8}
 .fm-prod tbody tr.fm-prod-missing{--fm-prod-tint:#fff1ca;--fm-prod-fg:#725000;--fm-prod-stripe:#d8a11b}
@@ -225,7 +225,10 @@ body:has(.setta-shell-marker) [data-testid="stMain"] button[data-testid*="primar
 .fm-prod .fm-prod-name{font-weight:650}.fm-prod .fm-prod-num{font-variant-numeric:tabular-nums;text-align:right}
 .fm-prod .fm-prod-q3{font-weight:700}
 .fm-prod .fm-prod-badge{display:inline-block;padding:.14rem .48rem;border-radius:6px;background:var(--fm-prod-tint);color:var(--fm-prod-fg);font-size:.78rem;font-weight:700;max-width:100%}
-.fm-prod .fm-prod-note{display:block;color:#505a63;font-size:.8rem;margin-top:.24rem;white-space:pre-line}
+.fm-prod .fm-prod-orientation{display:flex;flex-direction:column;align-items:flex-start;gap:.23rem;min-width:0}
+.fm-prod .fm-prod-note{display:block;color:#45515d;font-size:.79rem;line-height:1.35;white-space:pre-line}
+.fm-prod .fm-prod-lot{padding-inline-start:.45rem;border-inline-start:2px solid #b9c1c8;font-variant-numeric:tabular-nums}
+.fm-prod .fm-prod-next{background:#eef1f4;color:#323e49}
 .fm-prod .fm-prod-mobile-label{display:none}
 @container (max-width:780px){
  .fm-prod .fm-prod-shell{border:0;overflow:visible;max-height:none;background:transparent}
