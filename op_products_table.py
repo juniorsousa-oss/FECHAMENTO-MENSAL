@@ -7,6 +7,7 @@ import pandas as pd
 
 QUANTITIES = ("Solicitado", "Separado", "Conferido", "Baixado")
 COLUMNS = ("Código", "Material", *QUANTITIES, "Conclusão")
+_PENDING_ACTION = re.compile(r"^(?:Separar|Conferir) [\d.,]+$")
 _MISSING_LOT = re.compile(r"^Lote (.+): falta ([\d.,]+)$", re.IGNORECASE)
 
 
@@ -45,11 +46,30 @@ def _conclusion(text):
     ):
         if first.startswith(prefix):
             return tone, title + first[len(prefix):], details
-    if re.match(r"^(Separar|Conferir) [\d.,]+$", first):
-        return "open", "Demanda em aberto", [first, *details]
+    if _PENDING_ACTION.fullmatch(first):
+        return "open", first, details
     if first.startswith(("Demanda em aberto", "Falta separar", "Falta conferência", "Falta conferir")):
         return "open", first, details
     return "neutral", first, details
+
+
+def _orientation_notes(details):
+    """Quebra evidências em linhas sem alterar o conteúdo das pendências."""
+    parts = []
+    for note in filter(None, details):
+        if note.startswith(("Lote(s): ", "Lote(s) OPS: ")):
+            heading, lots = note.split(": ", 1)
+            prefix = "Lote OPS" if heading.endswith("OPS") else "Lote"
+            parts.extend(f'<span class="fm-prod-note fm-prod-lot">{prefix}: {escape(lot.strip())}</span>'
+                         for lot in lots.split("; ") if lot.strip())
+        elif _PENDING_ACTION.fullmatch(note):
+            parts.append(f'<span class="fm-prod-badge fm-prod-next">{escape(note)}</span>')
+        elif note.startswith("Pendência apontada no Geral: "):
+            step = note.removeprefix("Pendência apontada no Geral: ")
+            parts.append(f'<span class="fm-prod-note fm-prod-next">Também pendente: {escape(step)}</span>')
+        else:
+            parts.append(f'<span class="fm-prod-note">{escape(note)}</span>')
+    return "".join(parts)
 
 
 def render_products_table(table):
@@ -70,13 +90,14 @@ def render_products_table(table):
             f'{escape(_quantity(value))}</td>'
             for index, (name, value) in enumerate(zip(QUANTITIES, quantities))
         )
-        notes = "".join(f'<span class="fm-prod-note">{escape(note)}</span>' for note in details if note)
+        notes = _orientation_notes(details)
         body.append(
             f'<tr role="row" class="fm-prod-{tone}">'
             f'<th scope="row" role="rowheader" class="fm-prod-code">{escape(_text(code))}</th>'
             f'<td role="cell" class="fm-prod-name">{escape(_text(material))}</td>'
             f'{amounts}<td role="cell" class="fm-prod-result">'
-            f'<span class="fm-prod-badge">{escape(label)}</span>{notes}</td></tr>'
+            f'<div class="fm-prod-orientation"><span class="fm-prod-badge">{escape(label)}</span>'
+            f'{notes}</div></td></tr>'
         )
     count = len(body)
     shown = "1 item exibido" if count == 1 else f"{count} itens exibidos"
