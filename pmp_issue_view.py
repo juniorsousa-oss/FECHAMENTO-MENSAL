@@ -22,7 +22,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 6
+VIEW_SCHEMA = 7
 
 
 def parse_plan(matrix):
@@ -248,7 +248,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         item = demand[op].setdefault(key, {
             "codigo": code, "descricao": r.get("descricao", ""),
             "necessaria": ZERO, "atendida": ZERO, "conferida": ZERO, "lotes": set(),
-            "conferidos_por_lote": {},
+            "reportados_por_lote": {}, "reportada": ZERO,
         })
         needed = r["necessaria"]
         attended = r["atendida"]
@@ -258,8 +258,10 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         if r.get("conferencia"):
             verified = min(needed, attended)
             item["conferida"] += verified
-            if verified:
-                by_lot = item["conferidos_por_lote"]
+            if verified and (r.get("reporte") or str(r.get("reportado") or "").strip().upper()
+                             in {"SIM", "S", "TRUE", "YES", "1", "REPORTADO"}):
+                item["reportada"] += verified
+                by_lot = item["reportados_por_lote"]
                 by_lot[lot] = by_lot.get(lot, ZERO) + verified
         if lot:
             item["lotes"].add(lot)
@@ -277,6 +279,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         discrepancies = 0
         has_open_demand = False
         unmatched_issues = 0
+        has_reported = False
         separation_estimate = None
         if op in conflicts:
             alerts.add("Conflito no PMP")
@@ -288,6 +291,10 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             need, attended, checked = (r[k] for k in ("necessaria", "atendida", "conferida"))
             qty = amounts.get((op, key), ZERO)
             valid = bool(r["codigo"]) and need > ZERO
+            reported = r["reportada"]
+            compare_issue = valid and reported > EPS
+            has_reported |= compare_issue
+            difference = reported - qty if compare_issue else None
             separated = valid and attended + EPS >= need
             confirmed = separated and checked + EPS >= need
             issued = valid and qty + EPS >= need
@@ -296,7 +303,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             low += int(issued)
             pending_sep += int(valid and not separated)
             pending_conf += int(separated and not confirmed)
-            pending_low += int(confirmed and not issued)
+            pending_low += int(compare_issue and difference > EPS)
             flags = []
             if not valid:
                 flags.append("Material sem código ou necessidade válida")
@@ -305,35 +312,33 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                     flags.append("Pendente de separação")
                 elif not confirmed:
                     flags.append("Pendente de conferência")
-                if confirmed and not issued:
-                    flags.append("Pendente de baixa")
-                if EPS < qty < need - EPS:
-                    flags.append("Baixa parcial")
-                if qty > need + EPS:
-                    flags.append("Baixa excedente")
-                if qty > EPS and not confirmed:
-                    flags.append("Baixa sem conferência")
-                if qty < -EPS:
-                    flags.append("Quantidade baixada negativa")
-            difference = checked - qty
+                if compare_issue:
+                    if difference > EPS:
+                        flags.append("Pendente de baixa")
+                        if qty > EPS:
+                            flags.append("Baixa parcial")
+                    if difference < -EPS:
+                        flags.append("Baixa excedente")
+                    if qty < -EPS:
+                        flags.append("Quantidade baixada negativa")
             discrepancy = ""
             movement_rows = ()
             observation = ""
             issued_lots = ops_lots.get((op, key), {})
             lot_rows, lot_note = (), ""
-            if valid and abs(difference) > EPS:
+            if compare_issue and abs(difference) > EPS:
                 discrepancies += 1
                 lot_rows, lot_note = lot_evidence(
-                    r["conferidos_por_lote"], issued_lots, op in ops_seen,
+                    r["reportados_por_lote"], issued_lots, op in ops_seen,
                 )
-                discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima da conferência")
+                discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima do reporte")
                 movement_rows = ops_movements.get((op, key), ())
-                if difference < -EPS and full_duplicate_hint(need, checked, movement_rows):
+                if difference < -EPS and full_duplicate_hint(need, reported, movement_rows):
                     observation = "Possível duplicidade: conferir lançamentos e estornos no Kardex"
                 if op not in ops_seen:
                     discrepancy += " · OP sem referência no OPS"
-            elif valid and op in ops_seen and checked > EPS:
-                checked_lots = r["conferidos_por_lote"]
+            elif compare_issue and op in ops_seen:
+                checked_lots = r["reportados_por_lote"]
                 if (checked_lots and issued_lots and "" not in checked_lots and "" not in issued_lots
                         and any(abs(checked_lots.get(lot, ZERO) - issued_lots.get(lot, ZERO)) > EPS
                                 for lot in checked_lots.keys() | issued_lots.keys())):
@@ -358,10 +363,11 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                 "Material": r["descricao"] or ops_labels.get((op, key), {}).get("descricao"),
                 "Unidade": ops_labels.get((op, key), {}).get("unidade"),
                 "Necessário": float(need), "Atendido": float(attended),
-                "Conferido (inferido)": float(checked), "Baixado": float(qty),
-                "Diferença": float(difference) if valid else None,
+                "Conferido (inferido)": float(checked), "Reportado (inferido)": float(reported) if valid else None,
+                "Baixado": float(qty),
+                "Diferença": float(difference) if compare_issue else None,
                 "Inconsistência": discrepancy,
-                "Pendente baixa": float(max(need-qty, ZERO)) if confirmed else None,
+                "Pendente baixa": float(max(difference, ZERO)) if compare_issue else None,
                 "Lotes Geral": ", ".join(sorted(r["lotes"])),
                 "Lotes OPS": ", ".join(sorted(lot for lot in issued_lots if lot)),
                 "Detalhes por lote": lot_rows, "Nota de lote": lot_note,
@@ -405,16 +411,17 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Pend. baixa": pending_low if total else None,
             "Inconsistências": discrepancies,
             "Materiais sem referência no Geral": unmatched_issues,
-            "Demanda em aberto": bool(total and op in ops_seen and not discrepancies
+            "Demanda em aberto": bool(total and not discrepancies
                                       and not unmatched_issues and has_open_demand),
             "Sem referência Geral": not bool(total),
             "Sem referência OPS": op not in ops_seen,
-            "Prioridade": "ALTA" if shipped and (pending_low or (total and low < total)) else "",
+            "Tem material reportado": has_reported,
+            "Prioridade": "ALTA" if shipped and (pending_low or pending_sep or pending_conf) else "",
             "Resultado": " | ".join(sorted(alerts)) or "Regularizado",
         })
     return pd.DataFrame(summary), pd.DataFrame(details, columns=[
         "OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
-        "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
+        "Reportado (inferido)", "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
         "Lotes OPS", "Detalhes por lote", "Nota de lote", "Pendência da demanda", "Resultado",
         "Movimentos OPS", "Observação OPS", "Unidade",
     ])
@@ -608,7 +615,7 @@ def prepare_view(result):
 
 
 def differences(rows):
-    return rows.loc[rows["Diferença"].abs().gt(float(EPS)).fillna(False)]
+    return rows.loc[pd.to_numeric(rows["Diferença"], errors="coerce").abs().gt(float(EPS))]
 
 
 def display_day(value):
@@ -651,6 +658,9 @@ def card_status(row):
     if count:
         noun = "divergência" if count == 1 else "divergências"
         return ("warning" if absent else "danger"), f"{count} {noun}"
+    if (row.get("Demanda em aberto", False) and not row["Sem referência Geral"]
+            and not bool(row.get("Tem material reportado", True))):
+        return "warning", "Demanda em aberto"
     if absent:
         return "warning", "Sem referência"
     unmatched = int(row.get("Materiais sem referência no Geral", 0))
@@ -694,7 +704,7 @@ def issue_conclusion(issue, has_ops):
         if delta > 0:
             label = f"Falta de baixa: {_format_quantity(delta)}"
         elif delta < 0:
-            label = f"Baixado acima do conferido: {_format_quantity(-delta)}"
+            label = f"Excesso líquido: {_format_quantity(-delta)}"
     chunks = []
     for lot, _, _, missing, excess in lots:
         if missing is not None and missing > float(EPS):
@@ -734,7 +744,7 @@ def material_conclusion(issue, has_ops):
 
 
 def order_issue_table(rows, has_ops, demand_open=False):
-    needs_review = (rows["Diferença"].abs().gt(float(EPS)).fillna(False)
+    needs_review = (pd.to_numeric(rows["Diferença"], errors="coerce").abs().gt(float(EPS))
                     | rows["Inconsistência"].eq("Baixa sem referência no Geral"))
     pending = rows.get("Pendência da demanda", pd.Series("", index=rows.index)).fillna("").ne("")
     observation = rows.get("Observação OPS", pd.Series("", index=rows.index)).fillna("").ne("")

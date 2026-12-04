@@ -141,7 +141,9 @@ def _item_rows(source, *, has_ops, stale_ops=False):
     pending = _as_text(source.get("Pendência da demanda"))
     observation = _as_text(source.get("Observação OPS"))
     outcome = _as_text(source.get("Resultado"))
-    checked = _number(source.get("Conferido (inferido)"))
+    reported = _number(source.get("Reportado (inferido)"))
+    checked = (reported if reported is not None
+               else _number(source.get("Conferido (inferido)")))
     issued = _number(source.get("Baixado"))
     delta = _number(source.get("Diferença"))
     raw_lots = source.get("Detalhes por lote")
@@ -176,6 +178,9 @@ def _item_rows(source, *, has_ops, stale_ops=False):
                 if _item_rows(source, has_ops=has_ops) else [])
     if not _as_text(source.get("Código")):
         return [line("Validar antes", "Material sem código. Não lançar.", known_lots, review=checked)]
+    if reported is not None and reported <= EPS:
+        return ([line("Separar/conferir", pending + ". Ainda não é baixa.", known_lots)]
+                if pending else [])
     if not has_ops:
         return [line("Validar antes", "OP sem referência no OPS. Não lançar.", known_lots, review=checked)]
     if reason == "Baixa sem referência no Geral":
@@ -196,7 +201,8 @@ def _item_rows(source, *, has_ops, stale_ops=False):
                     and abs(sum(q for _, q in original) - checked) <= EPS):
                 lot, original_qty = original[0]
                 others = "; ".join(f"{other}: {_format_quantity(qty)}" for other, qty in excess)
-                return [line("Falta baixar", f"Conferido no lote original: {_format_quantity(original_qty)}. "
+                return [line("Falta baixar", f"{'Reportado' if reported is not None else 'Conferido'} no lote original: "
+                             f"{_format_quantity(original_qty)}. "
                              f"Já baixado em outro lote: {others}.", lot, delta)]
             return mixed_review("Falta")
         if issued is None or checked is None or issued < -EPS or abs(checked - issued - delta) > EPS or excess or not missing or any(

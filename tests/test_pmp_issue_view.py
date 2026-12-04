@@ -40,7 +40,7 @@ def test_counts_by_code_partial_and_excess():
     plan = {"123": context, "456": context, "789": context}
     def item(code, needed, attended, conf, lot):
         return {"op": "123", "codigo": code, "necessaria": Decimal(needed),
-                "atendida": Decimal(attended), "conferencia": conf, "lote": lot}
+                "atendida": Decimal(attended), "conferencia": conf, "reporte": conf, "lote": lot}
     general = [item("00000001", 5, 5, "2026-12-01", "A"),
                item("00000001", 5, 5, "2026-12-01", "B"),
                item("00000002", 4, 4, "2026-12-01", "C"),
@@ -59,7 +59,7 @@ def test_counts_by_code_partial_and_excess():
     assert row["Prioridade"] == "ALTA"
     assert "Baixa parcial" in row["Resultado"]
     assert "Baixa excedente" in row["Resultado"]
-    assert "Baixa sem conferência" in row["Resultado"]
+    assert "Baixa sem conferência" not in row["Resultado"]
     assert len(detail[detail["OP"] == "123"]) == 3
     assert "Sem referência no Geral" in summary.set_index("OP").loc["456", "Resultado"]
     assert "Sem referência no OPS" in summary.set_index("OP").loc["789", "Resultado"]
@@ -71,11 +71,11 @@ def test_difference_is_against_confirmed_not_requested():
     plan = {"123": context, "456": context}
     general = [
         {"op": "123", "codigo": "00000001", "necessaria": Decimal(10),
-         "atendida": Decimal(5), "conferencia": "2026-12-01", "lote": "A"},
+         "atendida": Decimal(5), "conferencia": "2026-12-01", "reporte": "2026-12-02", "lote": "A"},
         {"op": "123", "codigo": "00000002", "necessaria": Decimal(10),
-         "atendida": Decimal(5), "conferencia": "2026-12-01", "lote": "B"},
+         "atendida": Decimal(5), "conferencia": "2026-12-01", "reporte": "2026-12-02", "lote": "B"},
         {"op": "456", "codigo": "00000003", "necessaria": Decimal(10),
-         "atendida": Decimal(10), "conferencia": "2026-12-01", "lote": "C"},
+         "atendida": Decimal(10), "conferencia": "2026-12-01", "reporte": "2026-12-02", "lote": "C"},
     ]
     amounts = {("123", "00000001"): Decimal(5), ("123", "00000002"): Decimal(7)}
     summary, details = calculate(plan, set(), general, amounts, {"123"}, {})
@@ -179,8 +179,8 @@ class TestReportAndLots(unittest.TestCase):
         general = [row("123", "00000001", "0001", 6, "2026-11-29T10:40"),
                    row("123", "00000001", "0002", 10, "2026-11-30"),
                    row("456", "00000002", "0003", 4, "2026-11-30"),
-                   row("789", "00000003", "0004", 6),
-                   row("999", "00000004", "0005", 6)]
+                   {**row("789", "00000003", "0004", 6), "reportado": "SIM"},
+                   {**row("999", "00000004", "0005", 6), "reportado": "SIM"}]
         own = {("123", "00000001"): {"0001": Decimal(4), "0002": Decimal(7)},
                ("456", "00000002"): {"0001": Decimal(4)},
                ("789", "00000003"): {"": Decimal(4)}}
@@ -417,7 +417,8 @@ render_cards(summary, details, positions)
                "carregamento":"NI","patio":"0"}
         def row(op, code, req, sep, checked=True):
             return {"op":op, "codigo":code, "necessaria":Decimal(req), "atendida":Decimal(sep),
-                    "conferencia":"2026-11-18" if checked else "", "lote":"000000002"}
+                    "conferencia":"2026-11-18" if checked else "",
+                    "reporte":"2026-11-19" if checked else "", "lote":"000000002"}
         plan = {op:ctx for op in ("123","456","789","999","888")}
         items = [row("123","00000001",10,7), row("123","00000001",1,1,False),
                  row("123","00000002",2,2), row("456","00000001",10,7),
@@ -433,10 +434,10 @@ render_cards(summary, details, positions)
         self.assertEqual(card_status(indexed.loc["123"]), ("warning", "Demanda em aberto"))
         self.assertEqual(card_status(indexed.loc["888"]), ("warning", "Demanda em aberto"))
         self.assertEqual(card_status(indexed.loc["456"]), ("danger", "1 divergência"))
-        self.assertEqual(card_status(indexed.loc["789"]), ("warning", "Sem referência"))
+        self.assertEqual(card_status(indexed.loc["789"]), ("warning", "Demanda em aberto"))
         self.assertEqual(card_status(indexed.loc["999"]), ("ok", "Sem divergência"))
         open_view = filter_orders(summary, "", "Demanda em aberto")
-        self.assertEqual(set(open_view["OP"]), {"123","888"})
+        self.assertEqual(set(open_view["OP"]), {"123","789","888"})
         self.assertEqual(effective_total(open_view["Valor real"]), Decimal("89.35"))
         table = order_issue_table(details[details["OP"] == "123"], True, demand_open=True)
         self.assertEqual(table["Código"].tolist(), ["00000001"])
@@ -481,3 +482,45 @@ class ProductTableTest(unittest.TestCase):
         self.assertIn("<img src=x>", s.get_text())
         self.assertEqual(s.select_one(".fm-prod-note").get_text(), "Lote: <b>001</b>")
         self.assertEqual(render_products_table(df.iloc[:0]), "")
+
+
+class TestMaterialReportGate(unittest.TestCase):
+    def test_unreported_and_partially_reported_materials_are_separate(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from ops_conferencia_export import export_workbook
+        from pmp_issue_view import card_status, order_issue_table
+
+        op = "123"
+        context = dict(cliente="A", descricao="P", faturamento="NI",
+                       carregamento="NI", patio="0")
+        def row(code, lot, need, attended, report="", flag="NÃO"):
+            return dict(op=op, codigo=code, lote=lot, necessaria=Decimal(need),
+                        atendida=Decimal(attended), conferencia="2026-12-01",
+                        reporte=report, reportado=flag)
+
+        first, second, third = "00000001", "00000002", "00000003"
+        general = [row(first, "A", 52, 50), row(second, "B", 20, 20, "2026-12-02"),
+                   row(second, "C", 30, 30), row(third, "D", 1, 1)]
+        amounts = {(op, second): Decimal(17)}
+        lots = {(op, second): {"B": Decimal(17)}}
+        summary, details = calculate({op: context}, set(), general, amounts, {op}, lots)
+        items = details.set_index("Código")
+        self.assertTrue(pd.isna(items.at[first, "Diferença"]))
+        self.assertEqual(items.at[first, "Pendência da demanda"], "Separar 2")
+        self.assertEqual(items.at[second, "Conferido (inferido)"], 50)
+        self.assertEqual(items.at[second, "Reportado (inferido)"], 20)
+        self.assertEqual(items.at[second, "Diferença"], 3)
+        self.assertEqual(items.at[second, "Detalhes por lote"], (("B", 20.0, 17.0, 3.0, 0.0),))
+        table = order_issue_table(details, True).set_index("Código")
+        self.assertEqual(table.index.tolist(), [first, second])
+        self.assertEqual(table.at[first, "Conclusão"], "Separar 2")
+        self.assertEqual(summary.at[0, "Inconsistências"], 1)
+        wb = load_workbook(BytesIO(export_workbook(summary, details)))
+        items_xlsx = list(wb["Materiais"].values)[4:]
+        self.assertEqual(len(items_xlsx), 2)
+        missing = [r for r in items_xlsx if r[3] == "Falta baixar"]
+        self.assertEqual([(r[1], r[4], r[6]) for r in missing], [(second, "B", 3)])
+        without_ops, detail = calculate({op: context}, set(), general[:1], {}, set(), {})
+        self.assertEqual(card_status(without_ops.iloc[0]), ("warning", "Demanda em aberto"))
+        self.assertEqual(order_issue_table(detail, False).iloc[0]["Conclusão"], "Separar 2")
