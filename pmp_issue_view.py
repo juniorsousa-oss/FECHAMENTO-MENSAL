@@ -1029,6 +1029,17 @@ CARD_STYLE = """
 [class*="st-key-fm_issue_row_"] button{
  width:min(100%,var(--fm-op-action-width));min-height:2.5rem;height:auto;white-space:normal;overflow-wrap:anywhere;
 }
+/* A faixa macro distribui os espaços entre os cinco indicadores igualmente,
+   preservando a margem direita do total. A grade dos cards de OP é independente. */
+@container (width > 740px){
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
+  display:flex!important;flex-wrap:nowrap;justify-content:space-between;
+ }
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
+  flex:0 1 auto!important;width:max-content!important;
+ }
+ .st-key-fm_issue_summary [data-testid="stMetric"]{padding-inline:0}
+}
 /* Usa toda a quinta coluna, com a mesma borda direita do último valor. */
 @container (width > 740px){
  [class*="st-key-fm_issue_row_"] button{width:100%}
