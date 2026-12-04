@@ -977,17 +977,21 @@ def render_view():
     query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
     mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Demanda em aberto",
                                     "Sem divergência", "Sem referência nas bases"], key="fm_pmp_mode_v2")
-    report_control, billing_control = st.columns(2)
-    report_range = report_control.date_input(
-        "Data de reporte", value=(), format="DD/MM/YYYY", key="fm_pmp_report_range",
-        help="Qualquer data de reporte do MES dentro do período. Deixe em branco para não filtrar."
+    type_control, period_control = st.columns([1, 1])
+    date_mode = type_control.radio(
+        "Filtrar período por", ("Reporte", "Faturamento", "Ambos"),
+        index=1, horizontal=True, key="fm_pmp_period_mode",
     )
-    billing_range = billing_control.date_input(
-        "Data de faturamento", value=(), format="DD/MM/YYYY", key="fm_pmp_billing_range",
-        help="Data de faturamento no Plano Mestre. Com os dois períodos preenchidos, a OP precisa atender a ambos."
+    period = period_control.date_input(
+        "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
+        help="Em Ambos, o reporte e o faturamento devem cair dentro do mesmo período."
     )
-    view = filter_orders(summary, query, mode, billing_range, report_range=report_range)
-    filter_state = (query, mode, billing_range, report_range, tokens)
+    view = filter_orders(
+        summary, query, mode,
+        billing_range=period if date_mode != "Reporte" else (),
+        report_range=period if date_mode != "Faturamento" else (),
+    )
+    filter_state = (query, mode, period, date_mode if period else None, tokens)
     if st.session_state.get("fm_pmp_page_filters") != filter_state:
         st.session_state["fm_pmp_page_filters"] = filter_state
         st.session_state["fm_pmp_page"] = 1
