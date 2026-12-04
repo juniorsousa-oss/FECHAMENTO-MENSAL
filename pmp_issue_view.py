@@ -973,19 +973,20 @@ def render_view():
         st.error(f"Não foi possível consolidar as bases: {exc}")
         source_controls(tokens, price_token)
         return
-    a, b = st.columns([2, 1])
-    query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
-    mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Demanda em aberto",
-                                    "Sem divergência", "Sem referência nas bases"], key="fm_pmp_mode_v2")
-    type_control, period_control = st.columns([1, 1])
-    date_mode = type_control.radio(
-        "Filtrar período por", ("Reporte", "Faturamento", "Ambos"),
-        index=1, horizontal=True, key="fm_pmp_period_mode",
-    )
-    period = period_control.date_input(
-        "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
-        help="Em Ambos, o reporte e o faturamento devem cair dentro do mesmo período."
-    )
+    with st.expander("Filtros", expanded=False):
+        a, b = st.columns([2, 1])
+        query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
+        mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Demanda em aberto",
+                                        "Sem divergência", "Sem referência nas bases"], key="fm_pmp_mode_v2")
+        type_control, period_control = st.columns([1, 1])
+        date_mode = type_control.radio(
+            "Filtrar período por", ("Reporte", "Faturamento", "Ambos"),
+            index=1, horizontal=True, key="fm_pmp_period_mode",
+        )
+        period = period_control.date_input(
+            "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
+            help="Em Ambos, o reporte e o faturamento devem cair dentro do mesmo período."
+        )
     view = filter_orders(
         summary, query, mode,
         billing_range=period if date_mode != "Reporte" else (),
