@@ -22,7 +22,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 9
+VIEW_SCHEMA = 10
 
 
 def parse_plan(matrix):
@@ -314,7 +314,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         total = len(items)
         sep = conf = low = pending_sep = pending_conf = pending_low = 0
         alerts = set()
-        discrepancies = 0
+        discrepancies = excess_issues = 0
         report_reviews = 0
         has_open_demand = False
         unmatched_issues = 0
@@ -380,6 +380,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             lot_rows, lot_note = (), ""
             if compare_issue and abs(difference) > EPS:
                 discrepancies += 1
+                excess_issues += int(difference < -EPS)
                 lot_rows, lot_note = lot_evidence(
                     r["reportados_por_lote"], issued_lots, op in ops_seen,
                 )
@@ -463,6 +464,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Pend. conferência": pending_conf if total else None,
             "Pend. baixa": pending_low if total else None,
             "Inconsistências": discrepancies,
+            "Baixas a maior": excess_issues,
             "Validações de reporte": report_reviews,
             "Materiais sem referência no Geral": unmatched_issues,
             "Demanda em aberto": bool(total and not discrepancies
@@ -687,7 +689,15 @@ def filter_orders(summary, query, mode, billing_range=(), *, report_range=(), ei
     absent = view["Sem referência Geral"] | view["Sem referência OPS"]
     unmatched = view.get("Materiais sem referência no Geral", pd.Series(0, index=view.index)).gt(0)
     to_verify = view.get("Validações de reporte", pd.Series(0, index=view.index)).gt(0)
-    if mode == "Com divergência de quantidade":
+    if mode == "Pendência de baixa":
+        pending = pd.to_numeric(view.get("Pend. baixa", pd.Series(0, index=view.index)),
+                                errors="coerce").gt(0)
+        view = view[pending & ~view["Sem referência OPS"]]
+    elif mode == "Baixa a maior":
+        view = view[view.get("Baixas a maior", pd.Series(0, index=view.index)).gt(0)]
+    elif mode == "Baixa fora da OP":
+        view = view[unmatched]
+    elif mode == "Com divergência de quantidade":
         view = view[view["Inconsistências"] > 0]
     elif mode == "Validar reporte/baixa":
         view = view[to_verify]
@@ -719,26 +729,34 @@ def paged_orders(view, requested):
     return view.iloc[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], page, pages
 
 
-def card_status(row):
+def card_statuses(row):
     absent = row["Sem referência Geral"] or row["Sem referência OPS"]
-    count = int(row["Inconsistências"])
-    if count:
-        noun = "divergência" if count == 1 else "divergências"
-        return ("warning" if absent else "danger"), f"{count} {noun}"
+    pending = row.get("Pend. baixa", 0)
+    excess = row.get("Baixas a maior", 0)
+    outside = row.get("Materiais sem referência no Geral", 0)
+    badges = []
+    if pd.notna(pending) and pending > 0 and not row["Sem referência OPS"]:
+        badges.append(("warning", f"Pendência de baixa: {int(pending)}"))
+    if pd.notna(excess) and excess > 0:
+        badges.append(("danger", f"Baixa a maior: {int(excess)}"))
+    if pd.notna(outside) and outside > 0:
+        badges.append(("outside", f"Baixa fora da OP: {int(outside)}"))
+    if row.get("Validações de reporte", 0):
+        badges.append(("warning", "Validar reporte/baixa"))
+    if badges:
+        return badges
     if (row.get("Demanda em aberto", False) and not row["Sem referência Geral"]
             and not bool(row.get("Tem material reportado", True))):
-        return "warning", "Demanda em aberto"
+        return [("warning", "Demanda em aberto")]
     if absent:
-        return "warning", "Sem referência"
-    unmatched = int(row.get("Materiais sem referência no Geral", 0))
-    if unmatched:
-        noun = "material" if unmatched == 1 else "materiais"
-        return "warning", f"{unmatched} {noun} sem referência no Geral"
-    if row.get("Validações de reporte", 0):
-        return "warning", "Validar reporte/baixa"
+        return [("warning", "Sem referência")]
     if row.get("Demanda em aberto", False):
-        return "warning", "Demanda em aberto"
-    return "ok", "Sem divergência"
+        return [("warning", "Demanda em aberto")]
+    return [("ok", "Sem divergência")]
+
+
+def card_status(row):
+    return card_statuses(row)[0]
 
 
 def format_count(value):
@@ -762,6 +780,8 @@ def issue_conclusion(issue, has_ops):
     delta = issue["Diferença"]
     if not has_ops:
         return label
+    if label == "Baixa sem referência no Geral":
+        label = "Baixa fora da OP (sem referência no Geral)"
     lots = issue.get("Detalhes por lote")
     note = issue.get("Nota de lote")
     lots = lots if isinstance(lots, tuple) else ()
@@ -829,29 +849,34 @@ def order_issue_rows(rows):
 def issue_count_label(rows):
     """Conta cada material exibido uma vez, pelo principal motivo da exibição."""
     groups = (
-        ("divergência", "divergências"),
-        ("material sem referência", "materiais sem referência"),
-        ("revisão de reporte", "revisões de reporte"),
-        ("pendência de separação", "pendências de separação"),
-        ("pendência de conferência", "pendências de conferência"),
+        ("pendência de baixa", "pendências de baixa"),
+        ("baixa a maior", "baixas a maior"),
+        ("baixa fora da OP", "baixas fora da OP"),
+        ("revisão de reporte/baixa", "revisões de reporte/baixa"),
+        ("material a separar", "materiais a separar"),
+        ("material a conferir", "materiais a conferir"),
         ("observação", "observações"),
     )
     counts = [0] * len(groups)
     for issue in order_issue_rows(rows).to_dict("records"):
         pending = str(issue.get("Pendência da demanda", "")).split(" · ")
         review = issue.get("Revisão de reporte")
-        if str(issue.get("Inconsistência", "")) == "Baixa sem referência no Geral":
-            kind = 1
-        elif pd.notna(issue["Diferença"]) and abs(issue["Diferença"]) > float(EPS):
-            kind = 0
-        elif isinstance(review, str) and review:
+        inconsistency = str(issue.get("Inconsistência", ""))
+        delta = issue["Diferença"]
+        if inconsistency == "Baixa sem referência no Geral":
             kind = 2
-        elif any(step.startswith("Separar ") for step in pending):
+        elif "OP sem referência no OPS" in inconsistency or (isinstance(review, str) and review):
             kind = 3
-        elif any(step.startswith("Conferir ") for step in pending):
+        elif pd.notna(delta) and delta > float(EPS):
+            kind = 0
+        elif pd.notna(delta) and delta < -float(EPS):
+            kind = 1
+        elif any(step.startswith("Separar ") for step in pending):
             kind = 4
-        else:
+        elif any(step.startswith("Conferir ") for step in pending):
             kind = 5
+        else:
+            kind = 6
         counts[kind] += 1
     return " · ".join(
         f"{count} {labels[0 if count == 1 else 1]}" for labels, count in zip(groups, counts) if count
@@ -908,7 +933,10 @@ def cost_summary(row):
 
 def render_card(row, details, positions):
     op = row["OP"]
-    status, badge = card_status(row)
+    badges = "".join(
+        f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span>'
+        for status, badge in card_statuses(row)
+    )
     is_open = st.session_state.get(OPEN_CARD) == op
     demand_open = bool(row.get("Demanda em aberto", False))
     with st.container(border=True, key=f"fm_issue_card_{op}"):
@@ -919,7 +947,7 @@ def render_card(row, details, positions):
         st.markdown(
             f'<div class="fm-op-card"><div class="fm-op-top"><div><div class="fm-op-heading">'
             f'<strong>OP {escape(str(op))}</strong>'
-            f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span></div>'
+            f'{badges}</div>'
             f'<div class="fm-op-client">{escape(plain(row["Cliente"]))} · '
             f'{escape(plain(row["Descrição"]))}</div>'
             f'<div class="fm-op-report" title="Primeira data de emissão da OP no Relatório de OPs.">Reporte: '
@@ -960,7 +988,7 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
 
     with st.expander("Exportar relatório"):
         st.caption(f"{len(view)} OPs dos filtros aplicados, em todas as páginas. "
-                   "Materiais mostra só itens com ação pendente. Use o OPS mais recente e confirme o saldo no MES antes de lançar.")
+                   "Materiais mostra só itens que exigem ação ou revisão. Use o OPS mais recente e confirme o saldo no MES antes de lançar.")
         if st.button("Preparar Excel", key="fm_pmp_prepare_export", disabled=view.empty):
             source_versions = [f"{LABELS[key]} v{version}" for key, version, _ in tokens]
             source_versions += [f"{LABELS[key]} manual: {entry['name']}"
@@ -1085,6 +1113,7 @@ CARD_STYLE = """
 .fm-op-badge{border:1px solid currentColor;border-radius:999px;padding:.16rem .55rem;font-weight:700;font-size:.76rem}
 .fm-op-danger{background:#fff0ec;color:#942e23}
 .fm-op-warning{background:#fff3d1;color:#745100}
+.fm-op-outside{background:#e9f2ff;color:#234e85}
 .fm-op-ok{background:#e7f6ed;color:#215e46}
 .fm-op-page{text-align:center;font-size:.85rem}
 .fm-op-report{font-size:.82rem;font-weight:650;margin:.15rem 0 0}
@@ -1169,7 +1198,8 @@ def render_view():
     with st.expander("Filtros", expanded=False):
         a, b = st.columns([2, 1])
         query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
-        mode = b.selectbox("Exibir OPs", ["Todas", "Com divergência de quantidade", "Demanda em aberto",
+        mode = b.selectbox("Exibir OPs", ["Todas", "Pendência de baixa", "Baixa a maior", "Baixa fora da OP",
+                                        "Com divergência de quantidade", "Demanda em aberto",
                                         "Sem divergência", "Sem referência nas bases", "Validar reporte/baixa"], key="fm_pmp_mode_v2")
         type_control, period_control = st.columns([1, 1])
         date_mode = type_control.radio(
