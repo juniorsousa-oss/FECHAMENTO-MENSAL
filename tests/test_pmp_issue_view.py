@@ -110,15 +110,15 @@ class TestPmpCards(unittest.TestCase):
                   "Inconsistências": 0, "Demanda em aberto": False, "Sem referência Geral": False,
                   "Sem referência OPS": False}
         rows = [{**normal, "OP": f"{i:03d}"} for i in range(26)]
-        rows[-1].update({"Prioridade": "ALTA", "Inconsistências": 2})
+        rows[-1].update({"Prioridade": "ALTA", "Inconsistências": 2, "Baixas a maior": 2})
         rows[-2].update({"Sem referência OPS": True, "Inconsistências": 1})
         view = filter_orders(pd.DataFrame(rows), "cliente a", "Todas")
         self.assertEqual(view.iloc[0]["OP"], "025")
         cards1, page, total = paged_orders(view, 1)
         cards3, last, _ = paged_orders(view, 500)
         self.assertEqual((len(cards1), page, total, len(cards3), last), (12, 1, 3, 2, 3))
-        self.assertEqual(card_status(rows[-1]), ("danger", "2 divergências"))
-        self.assertEqual(card_status(rows[-2]), ("warning", "1 divergência"))
+        self.assertEqual(card_status(rows[-1]), ("danger", "Baixa a maior: 2"))
+        self.assertEqual(card_status(rows[-2]), ("warning", "Sem referência"))
         self.assertEqual(card_status(rows[0]), ("ok", "Sem divergência"))
         self.assertEqual(len(filter_orders(view, "", "Sem divergência")), 24)
 
@@ -141,13 +141,18 @@ for op in ("123","456"):
     row={"OP":op, "Cliente":"Empresa <teste>", "Descrição":"Painel","DT FAT.":"NI",
          "DT CARREGAMENTO":"01/12/2026","Dias parado pátio":1,"Itens totais":2,
          "Separados":2,"Conferidos":2,"Baixados":1,
-         "Inconsistências":1,"Sem referência Geral":False,"Sem referência OPS":False}
+         "Inconsistências":1,"Sem referência Geral":False,"Sem referência OPS":False,
+         "Pend. baixa":int(op=="123"),"Baixas a maior":int(op=="456")}
     p.render_card(row, details, positions)
 '''
         app = AppTest.from_string(source).run()
         self.assertFalse(app.exception)
         self.assertEqual(len(app.get("html")), 0)
         self.assertIn("&lt;teste&gt;", app.markdown[0].value)
+        self.assertIn("Pendência de baixa: 1", app.markdown[0].value)
+        self.assertNotIn("Baixa a maior:", app.markdown[0].value)
+        self.assertIn("Baixa a maior: 1", app.markdown[2].value)
+        self.assertNotIn("Pendência de baixa:", app.markdown[2].value)
         self.assertEqual(app.button(key="fm_pmp_expand_123").label, "▾ Ver inconsistências")
         app.button(key="fm_pmp_expand_123").click().run()
         self.assertFalse(app.exception)
@@ -472,7 +477,7 @@ render_cards(summary, details, positions)
         indexed = summary.set_index("OP")
         self.assertEqual(card_status(indexed.loc["123"]), ("warning", "Demanda em aberto"))
         self.assertEqual(card_status(indexed.loc["888"]), ("warning", "Demanda em aberto"))
-        self.assertEqual(card_status(indexed.loc["456"]), ("danger", "1 divergência"))
+        self.assertEqual(card_status(indexed.loc["456"]), ("warning", "Pendência de baixa: 1"))
         self.assertEqual(card_status(indexed.loc["789"]), ("warning", "Demanda em aberto"))
         self.assertEqual(card_status(indexed.loc["999"]), ("ok", "Sem divergência"))
         open_view = filter_orders(summary, "", "Demanda em aberto")
@@ -569,7 +574,7 @@ class TestMaterialReportGate(unittest.TestCase):
         self.assertEqual(table.at[first, "Conclusão"], "Separar 2")
         self.assertEqual(summary.at[0, "Inconsistências"], 1)
         from pmp_issue_view import issue_count_label
-        self.assertEqual(issue_count_label(details), "1 divergência · 1 pendência de separação")
+        self.assertEqual(issue_count_label(details), "1 pendência de baixa · 1 material a separar")
         wb = load_workbook(BytesIO(export_workbook(summary, details)))
         items_xlsx = list(wb["Materiais"].values)[4:]
         self.assertEqual(len(items_xlsx), 2)
