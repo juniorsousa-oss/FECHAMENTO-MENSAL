@@ -1212,6 +1212,13 @@ def render_view():
                 summary, details, positions = load(tokens, VIEW_SCHEMA, price_token, prices)
                 if states(central_keys) != tokens:
                     raise RuntimeError("Uma fonte mudou. Recarregue a tela.")
+    except central.CentralUnavailable as exc:
+        st.warning(
+            f"{exc} A conferência não foi calculada com bases incompletas. "
+            "Quando a conexão voltar, use Atualizar bases → Reler bases da Central."
+        )
+        source_controls(tokens, price_token)
+        return
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
         source_controls(tokens, price_token)
