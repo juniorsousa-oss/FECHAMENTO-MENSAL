@@ -28,20 +28,47 @@ def _headers() -> dict[str, str]:
     }
 
 
+class CentralUnavailable(RuntimeError):
+    """Falha de transporte ou resposta inválida da Central."""
+
+    def __init__(self, status_code: int | None = None):
+        self.status_code = status_code
+        code = f" (HTTP {status_code})" if status_code is not None else ""
+        super().__init__(f"A Central de APIs está temporariamente indisponível{code}.")
+
+
 def api_call(action: str, payload: dict | None = None, timeout: int = 45) -> dict:
-    response = SESSION.post(
-        f"{db.supabase_url().rstrip('/')}/functions/v1/setta-data-api",
-        headers=_headers(),
-        json={"action": action, "payload": payload or {}},
-        timeout=timeout,
-    )
+    try:
+        response = SESSION.post(
+            f"{db.supabase_url().rstrip('/')}/functions/v1/setta-data-api",
+            headers=_headers(),
+            json={"action": action, "payload": payload or {}},
+            timeout=timeout,
+        )
+    except (requests.Timeout, requests.ConnectionError) as exc:
+        raise CentralUnavailable() from exc
+    if response.status_code >= 500 or response.status_code == 429:
+        raise CentralUnavailable(response.status_code)
     try:
         data = response.json()
-    except Exception:
-        data = {"ok": False, "error": response.text or f"HTTP {response.status_code}"}
+    except ValueError as exc:
+        raise CentralUnavailable(response.status_code) from exc
+    if not isinstance(data, dict):
+        raise CentralUnavailable(response.status_code)
     if not response.ok or not data.get("ok"):
         raise RuntimeError(data.get("error") or f"HTTP {response.status_code}")
     return data
+
+
+def _download_signed(url: str) -> requests.Response:
+    try:
+        response = SESSION.get(url, timeout=120)
+        response.raise_for_status()
+    except (requests.Timeout, requests.ConnectionError) as exc:
+        raise CentralUnavailable() from exc
+    except requests.HTTPError as exc:
+        raise CentralUnavailable(response.status_code) from exc
+    return response
 
 
 def source_state() -> dict:
@@ -61,8 +88,7 @@ def download_analitico() -> tuple[bytes, dict]:
     signed_url = str(meta.get("signed_url") or "")
     if not signed_url:
         raise RuntimeError("ANALÍTICO sem URL de leitura.")
-    response = SESSION.get(signed_url, timeout=120)
-    response.raise_for_status()
+    response = _download_signed(signed_url)
     return response.content, meta
 
 
@@ -181,8 +207,7 @@ def download_source(source_key: str) -> tuple[bytes, dict]:
             f"{key.upper()} sem URL de leitura."
         )
 
-    response = SESSION.get(signed_url, timeout=120)
-    response.raise_for_status()
+    response = _download_signed(signed_url)
     return response.content, meta
 
 
@@ -196,8 +221,7 @@ def download_normalized_source(source_key: str) -> tuple[dict, dict]:
     signed_url = str(meta.get("signed_url") or "")
     if not signed_url:
         raise RuntimeError(f"{key.upper()} normalizado sem URL de leitura.")
-    response = SESSION.get(signed_url, timeout=120)
-    response.raise_for_status()
+    response = _download_signed(signed_url)
     pack = json.loads(gzip.decompress(response.content).decode("utf-8"))
     if str(pack.get("format") or "") != "SETTA_SOURCE_V1":
         raise RuntimeError(f"Formato normalizado inválido para {key.upper()}.")
