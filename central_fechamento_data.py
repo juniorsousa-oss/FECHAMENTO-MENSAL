@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import re
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -56,7 +57,11 @@ def api_call(action: str, payload: dict | None = None, timeout: int = 45) -> dic
     if not isinstance(data, dict):
         raise CentralUnavailable(response.status_code)
     if not response.ok or not data.get("ok"):
-        raise RuntimeError(data.get("error") or f"HTTP {response.status_code}")
+        detail = str(data.get("error") or "")
+        if re.search(r"<!doctype\s+html|<html\b", detail, re.IGNORECASE):
+            proxy_code = re.search(r"\b(5[0-9]{2})\s*:", detail)
+            raise CentralUnavailable(int(proxy_code.group(1)) if proxy_code else None)
+        raise RuntimeError(detail or f"HTTP {response.status_code}")
     return data
 
 
@@ -270,6 +275,8 @@ def download_preferred_source(source_key: str) -> tuple[dict, dict]:
     try:
         pack, meta = download_normalized_source(source_key)
         return {"normalized": True, "pack": pack}, meta
+    except CentralUnavailable:
+        raise
     except Exception:
         raw, meta = download_source(source_key)
         return {"normalized": False, "raw": raw}, meta
