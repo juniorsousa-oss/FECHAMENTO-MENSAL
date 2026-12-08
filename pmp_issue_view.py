@@ -22,7 +22,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 10
+VIEW_SCHEMA = 11
 
 
 def parse_plan(matrix):
@@ -467,8 +467,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Baixas a maior": excess_issues,
             "Validações de reporte": report_reviews,
             "Materiais sem referência no Geral": unmatched_issues,
-            "Demanda em aberto": bool(total and not discrepancies
-                                      and not unmatched_issues and not report_reviews and has_open_demand),
+            "Demanda em aberto": has_open_demand,
             "Sem referência Geral": not bool(total),
             "Sem referência OPS": op not in ops_seen,
             "Tem material reportado": has_reported,
@@ -765,15 +764,14 @@ def card_statuses(row):
         badges.append(("outside", f"Baixa fora da OP: {int(outside)}"))
     if row.get("Validações de reporte", 0):
         badges.append(("warning", "Validar reporte/baixa"))
+    if row.get("Demanda em aberto", False):
+        if not badges and absent and row.get("Tem material reportado", True):
+            badges.append(("warning", "Sem referência"))
+        badges.append(("warning", "Demanda em aberto"))
     if badges:
         return badges
-    if (row.get("Demanda em aberto", False) and not row["Sem referência Geral"]
-            and not bool(row.get("Tem material reportado", True))):
-        return [("warning", "Demanda em aberto")]
     if absent:
         return [("warning", "Sem referência")]
-    if row.get("Demanda em aberto", False):
-        return [("warning", "Demanda em aberto")]
     return [("ok", "Sem divergência")]
 
 
@@ -955,12 +953,13 @@ def cost_summary(row):
 
 def render_card(row, details, positions):
     op = row["OP"]
+    statuses = card_statuses(row)
     badges = "".join(
         f'<span class="fm-op-badge fm-op-{status}">{escape(badge)}</span>'
-        for status, badge in card_statuses(row)
+        for status, badge in statuses
     )
     is_open = st.session_state.get(OPEN_CARD) == op
-    demand_open = bool(row.get("Demanda em aberto", False))
+    demand_open = statuses == [("warning", "Demanda em aberto")]
     with st.container(border=True, key=f"fm_issue_card_{op}"):
         counters = "".join(
             f'<span><strong>{format_count(row[key])}</strong><small>{label}</small></span>'
