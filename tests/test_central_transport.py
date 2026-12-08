@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,35 @@ class CentralTransportTests(unittest.TestCase):
                 central.api_call("bundle_state")
         self.assertEqual(caught.exception.status_code, 522)
         self.assertNotIn("raw proxy page", str(caught.exception))
+
+    def test_proxy_html_nested_in_json_is_not_displayed(self):
+        payload = json.dumps({
+            "ok": False, "error": "<!DOCTYPE html><html><title>522: Connection timed out</title></html>",
+        }).encode()
+        with patch.object(central.SESSION, "post", return_value=self.response(200, payload)):
+            with self.assertRaises(central.CentralUnavailable) as caught:
+                central.api_call("bundle_state")
+        self.assertEqual(caught.exception.status_code, 522)
+
+    def test_transport_error_does_not_repeat_with_raw_source(self):
+        with patch.object(central, "download_normalized_source", side_effect=central.CentralUnavailable(522)), patch.object(central, "download_source") as raw:
+            with self.assertRaises(central.CentralUnavailable):
+                central.download_preferred_source("ops")
+        raw.assert_not_called()
+
+    def test_conference_does_not_display_unexpected_exception_body(self):
+        app = AppTest.from_string("""
+from unittest.mock import patch
+import streamlit as st
+import pmp_issue_view as view
+st.session_state[view.BROWSER_READY] = True
+with patch.object(view, 'sync_browser_storage'), patch.object(view, 'states', side_effect=RuntimeError('<!DOCTYPE html>raw gateway page')):
+    view.render_view()
+""").run()
+        self.assertFalse(app.exception)
+        self.assertIn("A conferência não foi calculada", app.error[0].value)
+        self.assertNotIn("raw gateway page", app.error[0].value)
+        self.assertFalse(app.get("download_button"))
 
     def test_transport_timeout_and_non_json(self):
         with patch.object(central.SESSION, "post", side_effect=requests.Timeout("private URL")):
