@@ -100,3 +100,54 @@ class TestOpsReview(TestCase):
             self.assertEqual(set(filter_orders(summary, "", mode)["OP"]), orders)
         self.assertEqual(issue_count_label(details[details["OP"].eq("123")]),
                          "1 pendência de baixa · 1 baixa a maior · 1 baixa fora da OP")
+
+
+class TestPeriodStatusOptions(TestCase):
+    def test_streamlit_options_follow_date_type_and_reset_unavailable_status(self):
+        from datetime import date
+
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_string("""
+from datetime import date
+import pandas as pd
+import streamlit as st
+from pmp_issue_view import order_period_scope, render_order_mode
+
+base = {
+    'Inconsistências': 1, 'Sem referência Geral': False, 'Sem referência OPS': False,
+    'Demanda em aberto': False,
+}
+summary = pd.DataFrame([
+    {**base, 'DT FAT.': '01/12/2026', 'Data de reporte': '2026-11-01',
+     'Pend. baixa': 0, 'Baixas a maior': 1},
+    {**base, 'DT FAT.': '03/12/2026', 'Data de reporte': '2026-12-01',
+     'Pend. baixa': 1, 'Baixas a maior': 0},
+])
+kind = st.radio("Datas", ("Faturamento", "Reporte", "Ambos"))
+period = st.date_input("Período", value=())
+scoped = order_period_scope(
+    summary, billing_range=period if kind != "Reporte" else (),
+    report_range=period if kind != "Faturamento" else (), either_date=kind == "Ambos",
+)
+render_order_mode(st, scoped, period_selected=bool(period))
+""").run()
+        self.assertFalse(app.exception)
+        self.assertIn("Baixa fora da OP", app.selectbox[0].options)
+        app.date_input[0].set_value((date(2026, 12, 1), date(2026, 12, 1))).run()
+        self.assertEqual(app.selectbox[0].options,
+                         ["Todas", "Baixa a maior", "Com divergência de quantidade"])
+        app.selectbox[0].select("Baixa a maior").run()
+        app.radio[0].set_value("Ambos").run()
+        self.assertFalse(app.exception)
+        self.assertIn("Pendência de baixa", app.selectbox[0].options)
+        self.assertEqual(app.selectbox[0].value, "Baixa a maior")
+        app.radio[0].set_value("Reporte").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.selectbox[0].options,
+                         ["Todas", "Pendência de baixa", "Com divergência de quantidade"])
+        self.assertEqual(app.selectbox[0].value, "Todas")
+        app.date_input[0].set_value((date(2026, 12, 5), date(2026, 12, 7))).run()
+        self.assertEqual(app.selectbox[0].options, ["Todas"])
+        app.date_input[0].set_value(()).run()
+        self.assertIn("Baixa fora da OP", app.selectbox[0].options)
