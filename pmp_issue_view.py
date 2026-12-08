@@ -697,7 +697,7 @@ def order_status_masks(view):
         "Baixa fora da OP": unmatched,
         "Demanda em aberto": open_demand,
         "Sem divergência": ~discrepancy & ~to_verify & ~absent & ~unmatched & ~open_demand,
-        "Sem referência nas bases": absent | unmatched,
+        "Sem referência nas bases": absent,
         "Validar reporte/baixa": to_verify,
     }
 

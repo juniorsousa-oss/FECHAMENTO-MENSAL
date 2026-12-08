@@ -39,11 +39,12 @@ class TestOpsReview(TestCase):
             *parse_ops(rows, with_cost=True, with_movements=True),
         )
 
-    def test_missing_reference_is_not_regularized_or_quantity_error(self):
+    def test_outside_material_is_not_missing_order_reference_or_quantity_error(self):
         s = self.summary.set_index("OP").loc["456"]
         self.assertEqual(s["Inconsistências"], 0)
         self.assertEqual(card_status(s), ("outside", "Baixa fora da OP: 1"))
-        self.assertEqual(filter_orders(self.summary, "", "Sem referência nas bases").OP.tolist(), ["456"])
+        self.assertTrue(filter_orders(self.summary, "", "Sem referência nas bases").empty)
+        self.assertEqual(filter_orders(self.summary, "", "Baixa fora da OP").OP.tolist(), ["456"])
         self.assertNotIn("456", filter_orders(self.summary, "", "Sem divergência").OP.tolist())
         only = self.details[self.details["Código"] == "00000004"].iloc[0]
         self.assertEqual((only["Material"], only["Unidade"], only["Baixado"]), ("PEÇA", "UN", 7.0))
@@ -86,6 +87,13 @@ class TestOpsReview(TestCase):
         for mode in ("Baixa fora da OP", "Demanda em aberto"):
             self.assertEqual(filter_orders(summary, "", mode)["OP"].tolist(), [op])
         self.assertTrue(filter_orders(summary, "", "Pendência de baixa").empty)
+        self.assertTrue(filter_orders(summary, "", "Sem referência nas bases").empty)
+
+        # Com uma OP inteira ausente do Geral, a falta de referência é real,
+        # mesmo se houver movimentos no relatório de OPs.
+        missing, _ = calculate({op: ctx}, set(), [],
+                               {(op, "00100628"): D(4)}, {op}, {})
+        self.assertEqual(filter_orders(missing, "", "Sem referência nas bases")["OP"].tolist(), [op])
 
     def test_same_quantity_different_lot_is_an_observation(self):
         t = order_issue_table(self.details[self.details.OP == "999"], True).iloc[0]
