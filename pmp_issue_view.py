@@ -1219,8 +1219,11 @@ def render_view():
         )
         source_controls(tokens, price_token)
         return
-    except Exception as exc:
-        st.error(f"Não foi possível consolidar as bases: {exc}")
+    except Exception:
+        st.error(
+            "Base indisponível ou inválida. A conferência não foi calculada. "
+            "Use Atualizar bases → Reler bases da Central para tentar novamente."
+        )
         source_controls(tokens, price_token)
         return
     with st.expander("Filtros", expanded=False):
