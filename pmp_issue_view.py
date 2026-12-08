@@ -680,33 +680,31 @@ def display_day(value):
     return date.fromisoformat(value).strftime("%d/%m/%Y") if value else "Não informada"
 
 
-def filter_orders(summary, query, mode, billing_range=(), *, report_range=(), either_date=False):
-    view = summary
-    if query:
-        match = summary[["OP", "Cliente", "Descrição"]].astype(str).apply(
-            lambda s: s.str.contains(query, case=False, regex=False)).any(axis=1)
-        view = view[match]
+ORDER_MODE_ALL = "Todas"
+ORDER_MODE_KEY = "fm_pmp_mode_v2"
+
+
+def order_status_masks(view):
     absent = view["Sem referência Geral"] | view["Sem referência OPS"]
-    unmatched = view.get("Materiais sem referência no Geral", pd.Series(0, index=view.index)).gt(0)
-    to_verify = view.get("Validações de reporte", pd.Series(0, index=view.index)).gt(0)
-    if mode == "Pendência de baixa":
-        pending = pd.to_numeric(view.get("Pend. baixa", pd.Series(0, index=view.index)),
-                                errors="coerce").gt(0)
-        view = view[pending & ~view["Sem referência OPS"]]
-    elif mode == "Baixa a maior":
-        view = view[view.get("Baixas a maior", pd.Series(0, index=view.index)).gt(0)]
-    elif mode == "Baixa fora da OP":
-        view = view[unmatched]
-    elif mode == "Com divergência de quantidade":
-        view = view[view["Inconsistências"] > 0]
-    elif mode == "Validar reporte/baixa":
-        view = view[to_verify]
-    elif mode == "Demanda em aberto":
-        view = view[view["Demanda em aberto"]]
-    elif mode == "Sem divergência":
-        view = view[(view["Inconsistências"] == 0) & ~to_verify & ~absent & ~unmatched & ~view["Demanda em aberto"]]
-    elif mode == "Sem referência nas bases":
-        view = view[absent | unmatched]
+    zero = pd.Series(0, index=view.index)
+    unmatched = view.get("Materiais sem referência no Geral", zero).gt(0)
+    to_verify = view.get("Validações de reporte", zero).gt(0)
+    pending = pd.to_numeric(view.get("Pend. baixa", zero), errors="coerce").gt(0)
+    open_demand = view["Demanda em aberto"]
+    discrepancy = view["Inconsistências"].gt(0)
+    return {
+        "Pendência de baixa": pending & ~view["Sem referência OPS"],
+        "Baixa a maior": view.get("Baixas a maior", zero).gt(0),
+        "Baixa fora da OP": unmatched,
+        "Com divergência de quantidade": discrepancy,
+        "Demanda em aberto": open_demand,
+        "Sem divergência": ~discrepancy & ~to_verify & ~absent & ~unmatched & ~open_demand,
+        "Sem referência nas bases": absent | unmatched,
+        "Validar reporte/baixa": to_verify,
+    }
+
+
+def order_period_scope(view, billing_range=(), *, report_range=(), either_date=False):
     matches = []
     for period, column, fmt in ((billing_range, "DT FAT.", "%d/%m/%Y"),
                                 (report_range, "Data de reporte", "%Y-%m-%d")):
@@ -719,6 +717,30 @@ def filter_orders(summary, query, mode, billing_range=(), *, report_range=(), ei
         for other in matches[1:]:
             mask = (mask | other) if either_date else (mask & other)
         view = view.loc[mask]
+    return view
+
+
+def render_order_mode(control, scoped, *, period_selected):
+    options = [ORDER_MODE_ALL] + [
+        status for status, mask in order_status_masks(scoped).items()
+        if not period_selected or mask.any()
+    ]
+    if st.session_state.get(ORDER_MODE_KEY) not in (None, *options):
+        st.session_state[ORDER_MODE_KEY] = ORDER_MODE_ALL
+    return control.selectbox("Exibir OPs", options, key=ORDER_MODE_KEY)
+
+
+def filter_orders(summary, query, mode, billing_range=(), *, report_range=(), either_date=False):
+    view = order_period_scope(summary, billing_range, report_range=report_range,
+                              either_date=either_date)
+    if query:
+        match = view[["OP", "Cliente", "Descrição"]].astype(str).apply(
+            lambda s: s.str.contains(query, case=False, regex=False)).any(axis=1)
+        view = view.loc[match]
+    if mode != ORDER_MODE_ALL:
+        mask = order_status_masks(view).get(mode)
+        if mask is not None:
+            view = view.loc[mask]
     return view.sort_values(["Prioridade", "Inconsistências", "OP"],
                             ascending=[False, False, True])
 
@@ -1198,9 +1220,6 @@ def render_view():
     with st.expander("Filtros", expanded=False):
         a, b = st.columns([2, 1])
         query = a.text_input("Pesquisar OP, cliente ou descrição", key="fm_pmp_query").strip()
-        mode = b.selectbox("Exibir OPs", ["Todas", "Pendência de baixa", "Baixa a maior", "Baixa fora da OP",
-                                        "Com divergência de quantidade", "Demanda em aberto",
-                                        "Sem divergência", "Sem referência nas bases", "Validar reporte/baixa"], key="fm_pmp_mode_v2")
         type_control, period_control = st.columns([1, 1])
         date_mode = type_control.radio(
             "Filtrar período por", ("Reporte", "Faturamento", "Ambos"),
@@ -1210,12 +1229,13 @@ def render_view():
             "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
             help="Reporte usa a primeira data da OP no Relatório de OPs. Em Ambos, entra a OP se o reporte ou o faturamento estiver no período."
         )
-    view = filter_orders(
-        summary, query, mode,
-        billing_range=period if date_mode != "Reporte" else (),
-        report_range=period if date_mode != "Faturamento" else (),
-        either_date=date_mode == "Ambos",
-    )
+        scoped = order_period_scope(
+            summary, billing_range=period if date_mode != "Reporte" else (),
+            report_range=period if date_mode != "Faturamento" else (),
+            either_date=date_mode == "Ambos",
+        )
+        mode = render_order_mode(b, scoped, period_selected=bool(period))
+    view = filter_orders(scoped, query, mode)
     filter_state = (query, mode, period, date_mode if period else None, tokens)
     if st.session_state.get("fm_pmp_page_filters") != filter_state:
         st.session_state["fm_pmp_page_filters"] = filter_state
