@@ -695,7 +695,6 @@ def order_status_masks(view):
         "Pendência de baixa": pending & ~view["Sem referência OPS"],
         "Baixa a maior": view.get("Baixas a maior", zero).gt(0),
         "Baixa fora da OP": unmatched,
-        "Com divergência de quantidade": discrepancy,
         "Demanda em aberto": open_demand,
         "Sem divergência": ~discrepancy & ~to_verify & ~absent & ~unmatched & ~open_demand,
         "Sem referência nas bases": absent | unmatched,
