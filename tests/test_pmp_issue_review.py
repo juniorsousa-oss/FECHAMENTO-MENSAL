@@ -67,6 +67,26 @@ class TestOpsReview(TestCase):
         self.assertIn("Pendência apontada no Geral: Separar 150", t["Conclusão"])
         self.assertNotIn("duplicidade", t["Conclusão"])
 
+    def test_outside_issue_and_open_demand_share_card_and_filters(self):
+        from pmp_issue_view import card_statuses, issue_count_label
+
+        ctx = dict(cliente="Teste", descricao="Painel", faturamento="NI",
+                   carregamento="NI", patio="NI")
+        op = "26007201001"
+        general = [dict(op=op, codigo="00000583", necessaria=D(3), atendida=D(1),
+                        conferencia="2026-12-04", reporte="2026-12-04",
+                        reportado="SIM", lote="065387")]
+        summary, details = calculate({op: ctx}, set(), general,
+                                     {(op, "00000583"): D(1), (op, "00100628"): D(4)},
+                                     {op}, {})
+        self.assertEqual(card_statuses(summary.iloc[0]), [
+            ("outside", "Baixa fora da OP: 1"), ("warning", "Demanda em aberto"),
+        ])
+        self.assertEqual(issue_count_label(details), "1 baixa fora da OP · 1 material a separar")
+        for mode in ("Baixa fora da OP", "Demanda em aberto"):
+            self.assertEqual(filter_orders(summary, "", mode)["OP"].tolist(), [op])
+        self.assertTrue(filter_orders(summary, "", "Pendência de baixa").empty)
+
     def test_same_quantity_different_lot_is_an_observation(self):
         t = order_issue_table(self.details[self.details.OP == "999"], True).iloc[0]
         self.assertEqual(self.summary.set_index("OP").loc["999", "Inconsistências"], 0)
