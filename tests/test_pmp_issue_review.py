@@ -42,7 +42,7 @@ class TestOpsReview(TestCase):
     def test_missing_reference_is_not_regularized_or_quantity_error(self):
         s = self.summary.set_index("OP").loc["456"]
         self.assertEqual(s["Inconsistências"], 0)
-        self.assertEqual(card_status(s), ("warning", "1 material sem referência no Geral"))
+        self.assertEqual(card_status(s), ("outside", "Baixa fora da OP: 1"))
         self.assertEqual(filter_orders(self.summary, "", "Sem referência nas bases").OP.tolist(), ["456"])
         self.assertNotIn("456", filter_orders(self.summary, "", "Sem divergência").OP.tolist())
         only = self.details[self.details["Código"] == "00000004"].iloc[0]
@@ -72,3 +72,31 @@ class TestOpsReview(TestCase):
         self.assertEqual(self.summary.set_index("OP").loc["999", "Inconsistências"], 0)
         self.assertIn("Lote divergente", t["Conclusão"])
 
+
+
+    def test_mixed_statuses_are_independent_and_only_shortfall_is_pending(self):
+        from pmp_issue_view import card_statuses, issue_count_label
+
+        ctx = dict(cliente="Teste", descricao="Painel", faturamento="NI",
+                   carregamento="NI", patio="NI")
+        # 123: todos os três casos; 456: somente excesso; 789: somente fora da OP.
+        general = [dict(op=op, codigo=code, necessaria=D(5), atendida=D(5),
+                        conferencia="2026-12-01", reporte="2026-12-01",
+                        reportado="SIM", lote="001")
+                   for op, code in (("123", "A"), ("123", "B"), ("456", "A"), ("789", "A"))]
+        amounts = {("123", "A"): D(3), ("123", "B"): D(7), ("123", "C"): D(2),
+                   ("456", "A"): D(6), ("789", "A"): D(5), ("789", "C"): D(1)}
+        plan = {op: ctx for op in ("123", "456", "789")}
+        summary, details = calculate(plan, set(), general, amounts, set(plan), {})
+        op = summary.set_index("OP").loc["123"]
+        self.assertEqual(card_statuses(op), [
+            ("warning", "Pendência de baixa: 1"),
+            ("danger", "Baixa a maior: 1"),
+            ("outside", "Baixa fora da OP: 1"),
+        ])
+        expected = {"Pendência de baixa": {"123"}, "Baixa a maior": {"123", "456"},
+                    "Baixa fora da OP": {"123", "789"}}
+        for mode, orders in expected.items():
+            self.assertEqual(set(filter_orders(summary, "", mode)["OP"]), orders)
+        self.assertEqual(issue_count_label(details[details["OP"].eq("123")]),
+                         "1 pendência de baixa · 1 baixa a maior · 1 baixa fora da OP")
