@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import ast
+import base64
+import io
 import sys
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import streamlit as st
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -47,6 +53,30 @@ class SourceStatusCacheTests(unittest.TestCase):
             self.assertEqual(call.call_count, 2)
 
 
+class BrowserIconTests(unittest.TestCase):
+    def test_central_recovery_invalidates_icon_and_local_asset_is_valid(self):
+        root = Path(__file__).resolve().parents[1]
+        path = root / "streamlit_app.py"
+        definition = next(
+            node for node in ast.parse(path.read_text("utf-8")).body
+            if isinstance(node, ast.FunctionDef) and node.name == "browser_icon"
+        )
+        ns = {
+            "st": st, "Image": Image, "io": io, "base64": base64,
+            "FAVICON_FILE": root / "config" / "favicon_setta.b64",
+        }
+        exec(compile(ast.Module(body=[definition], type_ignores=[]), str(path), "exec"), ns)
+        icon = ns["browser_icon"]
+        icon.clear()
+        self.addCleanup(icon.clear)
+        self.assertEqual(icon("").size, (128, 128))
+        self.assertEqual(icon("not valid base64!").size, (128, 128))
+        branded = io.BytesIO()
+        Image.new("RGB", (16, 16), "red").save(branded, format="PNG")
+        central_encoded = base64.b64encode(branded.getvalue()).decode()
+        self.assertEqual(icon(central_encoded).getpixel((0, 0)), (255, 0, 0))
+
+
 class KardexParallelTests(unittest.TestCase):
     def test_active_imports_are_loaded_concurrently_but_keep_chronology(self):
         entries = [
@@ -87,7 +117,7 @@ class LazyRenderingTests(unittest.TestCase):
         self.assertIn('@st.cache_data(show_spinner=False, ttl=600, max_entries=1)', source)
         self.assertIn("def load_global_visual_config()", source)
         self.assertIn('@st.cache_resource(show_spinner=False, max_entries=1)', source)
-        self.assertIn("def browser_icon()", source)
+        self.assertIn("def browser_icon(encoded_favicon: str)", source)
         self.assertIn("@st.fragment\ndef render_results(model,", checks)
         self.assertIn('if page == "Dashboard":', source)
         self.assertIn('elif page == "Conferência de baixas":', source)
