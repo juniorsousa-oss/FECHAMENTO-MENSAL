@@ -149,9 +149,10 @@ GLOBAL_VISUAL_CONFIG = load_global_visual_config()
 
 
 @st.cache_resource(show_spinner=False, max_entries=1)
-def browser_icon():
+def browser_icon(encoded_favicon: str):
+    # The icon must be recalculated when the Central branding becomes available or changes.
     try:
-        raw = central_data.favicon_bytes(GLOBAL_VISUAL_CONFIG)
+        raw = base64.b64decode(encoded_favicon.strip(), validate=True)
         if raw:
             image = Image.open(io.BytesIO(raw))
             image.load()
@@ -173,7 +174,7 @@ def browser_icon():
 
 st.set_page_config(
     page_title="FECHAMENTO MENSAL | SETTA",
-    page_icon=browser_icon(),
+    page_icon=browser_icon(str(GLOBAL_VISUAL_CONFIG.get("favicon_data") or "")),
     layout="wide",
     initial_sidebar_state="expanded",
 )
