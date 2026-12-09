@@ -286,7 +286,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         item = demand[op].setdefault(key, {
             "codigo": code, "descricao": r.get("descricao", ""),
             "necessaria": ZERO, "atendida": ZERO, "conferida": ZERO, "lotes": set(),
-            "reportados_por_lote": {}, "reportada": ZERO,
+            "reportados_por_lote": {}, "conferidos_por_lote": {}, "reportada": ZERO,
         })
         needed = r["necessaria"]
         attended = r["atendida"]
@@ -296,6 +296,9 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         if r.get("conferencia"):
             verified = min(needed, attended)
             item["conferida"] += verified
+            if verified > ZERO:
+                lots_checked = item["conferidos_por_lote"]
+                lots_checked[lot] = lots_checked.get(lot, ZERO) + verified
             if verified and (r.get("reporte") or str(r.get("reportado") or "").strip().upper()
                              in {"SIM", "S", "TRUE", "YES", "1", "REPORTADO"}):
                 item["reportada"] += verified
@@ -331,9 +334,15 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             qty = amounts.get((op, key), ZERO)
             valid = bool(r["codigo"]) and need > ZERO
             reported = r["reportada"]
-            compare_issue = valid and reported > EPS
-            has_reported |= compare_issue
-            difference = reported - qty if compare_issue else None
+            has_report = valid and reported > EPS
+            # Sem o reporte por material, a conferência comprova a referência
+            # para excesso em OP já reportada, mas não autoriza apontar falta.
+            checked_excess = (valid and not has_report and op in erp_reported_ops
+                              and op in ops_seen and checked > EPS and qty - checked > EPS)
+            compare_issue = has_report or checked_excess
+            has_reported |= has_report
+            reference = checked if checked_excess else reported
+            difference = reference - qty if compare_issue else None
             separated = valid and attended + EPS >= need
             confirmed = separated and checked + EPS >= need
             issued = valid and qty + EPS >= need
@@ -382,12 +391,18 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                 discrepancies += 1
                 excess_issues += int(difference < -EPS)
                 lot_rows, lot_note = lot_evidence(
-                    r["reportados_por_lote"], issued_lots, op in ops_seen,
+                    r["conferidos_por_lote"] if checked_excess else r["reportados_por_lote"],
+                    issued_lots, op in ops_seen,
                 )
                 discrepancy = ("Falta de baixa" if difference > ZERO else "Baixa acima do reporte")
+                if checked_excess:
+                    discrepancy = "Baixa acima do conferido"
                 movement_rows = ops_movements.get((op, key), ())
-                if difference < -EPS and full_duplicate_hint(need, reported, movement_rows):
+                if difference < -EPS and full_duplicate_hint(need, reference, movement_rows):
                     observation = "Possível duplicidade: conferir lançamentos e estornos no Kardex"
+                if checked_excess:
+                    evidence_note = "Referência: quantidade conferida; reporte do material não informado no Geral"
+                    observation = " · ".join(filter(None, (observation, evidence_note)))
                 if op not in ops_seen:
                     discrepancy += " · OP sem referência no OPS"
             elif compare_issue and op in ops_seen:

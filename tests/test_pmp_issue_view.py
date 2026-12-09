@@ -673,3 +673,36 @@ class BrowserOpsUpdateRegression(unittest.TestCase):
         rows=list(book["Materiais"].values)[4:]
         self.assertEqual({(r[1],r[3],r[6],r[8]) for r in rows},
                          {(other,"Falta baixar",1,None),(code,"Validar antes",None,1),(review,"Validar antes",None,2)})
+
+    def test_excesso_conferido_sem_reporte_explicito(self):
+        from decimal import Decimal as D
+        from pmp_issue_view import calculate, filter_orders, order_issue_table
+        from ops_conferencia_export import export_workbook
+        from openpyxl import load_workbook
+        from io import BytesIO
+
+        op, unreleased = "26031201001", "26031201002"
+        code, outside, short = "00702404", "00701201", "00701202"
+        context = dict(cliente="X", descricao="Y", faturamento="NI", carregamento="NI", patio="0")
+        def item(order, sku, qty):
+            return dict(op=order, codigo=sku, lote="064123", necessaria=D(qty),
+                        atendida=D(qty), conferencia="2026-12-09", reporte="")
+        amounts = {(op, code):D(2), (op, outside):D(1), (op, short):D(1), (unreleased,code):D(2)}
+        moves = {(op,code):(("2026-12-09", "DOC", "RE1", "999", "064123", D(2)),)}
+        summary, details = calculate(
+            {op: context, unreleased: context}, set(),
+            [item(op,code,1), item(op,short,2), item(unreleased,code,1)],
+            amounts, {op,unreleased}, {(op,code):{"064123":D(2)}}, ops_movements=moves,
+        )
+        self.assertEqual(filter_orders(summary, "", "Baixa a maior").OP.tolist(), [op])
+        self.assertEqual(filter_orders(summary, "", "Baixa fora da OP").OP.tolist(), [op])
+        self.assertTrue(filter_orders(summary, "", "Pendência de baixa").empty)
+        self.assertEqual(summary.set_index("OP").at[op, "Validações de reporte"], 1)
+        detail = details[details.OP.eq(op)].set_index("Código")
+        self.assertEqual(detail.at[code,"Diferença"], -1)
+        self.assertFalse(detail.at[code,"Revisão de reporte"])
+        self.assertIn("Excesso líquido: 1", order_issue_table(details[details.OP.eq(op)],True)
+                      .set_index("Código").at[code,"Conclusão"])
+        book = load_workbook(BytesIO(export_workbook(summary[summary.OP.eq(op)], details)))
+        self.assertIn((code, "Baixa a maior", "064123", 1),
+                      {(r[1], r[3], r[4], r[7]) for r in list(book["Materiais"].values)[4:]})

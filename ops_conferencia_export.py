@@ -224,7 +224,11 @@ def _item_rows(source, *, has_ops, stale_ops=False):
     if review:
         return [line("Validar antes", review, known_lots,
                      review=_number(source.get("Quantidade a validar")))]
-    if reported is not None and reported <= EPS:
+    # Um excesso já apurado contra a conferência não é pendência de separação
+    # só porque o campo explícito de reporte do material está vazio.
+    if reported is not None and reported <= EPS and (
+        reason != "Baixa acima do conferido" or delta is None or delta >= -EPS
+    ):
         return ([line("Separar/conferir", pending + ". Ainda não é baixa.", known_lots)]
                 if pending else [])
     if not has_ops:
