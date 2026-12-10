@@ -4,6 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from html import escape
 from math import ceil
+import re
 from uuid import uuid4
 
 import pandas as pd
@@ -703,6 +704,7 @@ OP_TABLE_COLUMNS = ["Código", "Material", "Solicitado", "Separado",
 METRICS = (("Solicitados", "Itens totais"), ("Separados", "Separados"),
            ("Conferidos", "Conferidos"), ("Baixados", "Baixados"))
 OPEN_CARD = "fm_pmp_open_op"
+EXACT_OP_RESULT = "fm_pmp_exact_op_result"
 
 
 def prepare_view(result):
@@ -1226,6 +1228,43 @@ def render_cards(view, details, positions):
         st.html(f'<span class="setta-ready-marker" data-setta-op-pronta="{active}"></span>')
 
 
+def exact_order(summary, query):
+    # Uma consulta pontual não aceita busca parcial, nomes nem listas de OPs.
+    if not re.fullmatch(r"[0-9]{11}", query):
+        return summary.iloc[:0]
+    selected = summary.loc[summary["OP"].eq(query)]
+    return selected if len(selected) == 1 else summary.iloc[:0]
+
+
+def render_exact_op(summary, details, positions):
+    if EXACT_OP_RESULT not in st.session_state:
+        with st.expander("Consultar uma OP de qualquer período"):
+            with st.form("fm_pmp_exact_op", clear_on_submit=True, border=False):
+                query = st.text_input("Número completo da OP", key="fm_pmp_exact_op_number",
+                                      placeholder="Digite os 11 dígitos").strip()
+                submit = st.form_submit_button("Consultar OP")
+        if not submit:
+            return False
+        st.session_state[EXACT_OP_RESULT] = query
+        st.session_state[OPEN_CARD] = None
+    query = st.session_state[EXACT_OP_RESULT]
+    if st.button("Voltar às OPs do mês", key="fm_pmp_exact_op_back"):
+        st.session_state.pop(EXACT_OP_RESULT, None)
+        st.session_state[OPEN_CARD] = None
+        st.rerun()
+    view = exact_order(summary, query)
+    if not re.fullmatch(r"[0-9]{11}", query):
+        st.info("Informe o número completo da OP, com 11 dígitos.")
+    elif view.empty:
+        st.info("Não foi possível localizar essa OP nas bases disponíveis.")
+    else:
+        st.caption("Consulta individual · somente a OP informada")
+        st.html(CARD_STYLE)
+        render_card(view.iloc[0], details, positions)
+    # Nunca encaminhar esta consulta para a listagem, indicadores ou Excel.
+    return True
+
+
 def render():
     with st.container(key="fm_pmp_flow"):
         render_view()
@@ -1276,6 +1315,8 @@ def render_view():
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
         source_controls(tokens, price_token, admin=admin)
+        return
+    if not admin and render_exact_op(summary, details, positions):
         return
     with st.expander("Filtros", expanded=False):
         a, b = st.columns([2, 1])

@@ -52,7 +52,8 @@ def reset_access_state(session):
              "fm_reports_ready", "fm_reports_error", "fm_reports_audit_notes",
              "fm_mov_month", "fm_mov_period", "fm_mov_area", "fm_mov_history",
              "fm_mov_excel", "fm_pmp_period", "fm_pmp_period_mode",
-             "fm_pmp_page", "fm_pmp_open_op", "fm_feeder_month"}
+             "fm_pmp_page", "fm_pmp_open_op", "fm_feeder_month",
+             "fm_pmp_exact_op_result", "fm_pmp_exact_op_number"}
     for key in list(session.keys()):
         if key in exact or str(key).startswith(("fm_pmp_download_", "fm_mov_download_", "fm_reports_download")):
             session.pop(key, None)

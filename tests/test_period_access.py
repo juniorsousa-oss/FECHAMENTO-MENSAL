@@ -104,6 +104,43 @@ with patch.object(ui, "month_bounds", return_value=(date(2026,12,1), date(2026,1
         self.assertEqual([m.value for m in app.markdown if m.value.startswith("OPs:")],
                          ["OPs: 100, 200", "OPs: 100, 200"])
 
+    def test_guest_exact_order_shows_only_one_historical_card_without_export(self):
+        app = AppTest.from_string("""
+from datetime import date
+from unittest.mock import patch
+import pmp_issue_view as ui
+ctx = {"cliente":"Fixture","descricao":"Painel","faturamento":"19/11/2026",
+       "carregamento":"NI","patio":"0"}
+orders = {"99000000001":ctx, "99000000002":ctx,
+          "99000000003":{**ctx, "faturamento":"10/12/2026"}}
+snap = ui.prepare_view(ui.calculate(orders,set(),[],{},set(),{}))
+with patch.object(ui,"month_bounds",return_value=(date(2026,12,1),date(2026,12,31))), patch.object(ui,"states",return_value=()), patch.object(ui,"load",return_value=snap), patch.object(ui,"catalog_prices",return_value=(None,{})):
+    ui.render_view()
+""").run()
+        def cards():
+            return [b.key for b in app.button if b.key and b.key.startswith("fm_pmp_expand_")]
+
+        def lookup(number):
+            app.text_input(key="fm_pmp_exact_op_number").set_value(number)
+            next(b for b in app.button if b.label == "Consultar OP").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.metric)
+            self.assertFalse(app.get("download_button"))
+            self.assertNotIn("Exportar relatório", [e.label for e in app.get("expander")])
+
+        self.assertEqual(cards(), ["fm_pmp_expand_99000000003"])
+        lookup("99000000001")
+        self.assertEqual(cards(), ["fm_pmp_expand_99000000001"])
+        app.button(key="fm_pmp_expand_99000000001").click().run()
+        self.assertTrue(any("19/11/2026" in c.value for c in app.caption))
+        self.assertEqual(cards(), ["fm_pmp_expand_99000000001"])
+        app.button(key="fm_pmp_exact_op_back").click().run()
+        self.assertEqual(cards(), ["fm_pmp_expand_99000000003"])
+        for value in ("990000", "99000000001, 99000000002", "99000000099", ""):
+            lookup(value)
+            self.assertEqual(cards(), [])
+            app.button(key="fm_pmp_exact_op_back").click().run()
+
     def test_public_ops_workbook_filters_both_sheets_and_masks_prior_billing(self):
         from io import BytesIO
         from openpyxl import load_workbook
