@@ -64,8 +64,9 @@ class TestOpsReview(TestCase):
     def test_partial_completion_not_described_as_above_request(self):
         t = order_issue_table(self.details[self.details.OP == "789"], True).iloc[0]
         self.assertEqual((t["Solicitado"], t["Conferido"], t["Baixado"]), (900, 750, 900))
-        self.assertIn("Excesso líquido: 150", t["Conclusão"])
-        self.assertIn("Pendência apontada no Geral: Separar 150", t["Conclusão"])
+        self.assertIn("150 sem conferência registrada", t["Conclusão"])
+        self.assertNotIn("Excesso", t["Conclusão"])
+        self.assertNotIn("Separar 150", t["Conclusão"])
         self.assertNotIn("duplicidade", t["Conclusão"])
 
     def test_outside_issue_and_open_demand_share_card_and_filters(self):

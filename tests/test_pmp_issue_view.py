@@ -65,7 +65,7 @@ def test_counts_by_code_partial_and_excess():
     assert "Sem referência no OPS" in summary.set_index("OP").loc["789", "Resultado"]
 
 
-def test_difference_is_against_confirmed_not_requested():
+def test_difference_keeps_confirmed_shortage_and_distinguishes_partial_check():
     context = {"cliente": "A", "descricao": "P", "faturamento": "NI",
                "carregamento": "NI", "patio": "0"}
     plan = {"123": context, "456": context}
@@ -82,10 +82,12 @@ def test_difference_is_against_confirmed_not_requested():
     by_code = details.set_index("Código")
     assert by_code.loc["00000001", "Diferença"] == 0
     assert by_code.loc["00000001", "Inconsistência"] == ""
-    assert by_code.loc["00000002", "Diferença"] == -2
+    assert not by_code.loc["00000002", "Inconsistência"]
+    assert "2 sem conferência registrada" in by_code.loc["00000002", "Baixa sem etapa"]
     assert by_code.loc["00000003", "Diferença"] == 10
     assert "sem referência no OPS" in by_code.loc["00000003", "Inconsistência"]
-    assert summary.set_index("OP").loc["123", "Inconsistências"] == 1
+    assert summary.set_index("OP").loc["123", "Baixas sem etapa"] == 1
+    assert summary.set_index("OP").loc["123", "Inconsistências"] == 0
 
 
 class TestPmpIssueView(unittest.TestCase):
@@ -99,7 +101,7 @@ class TestPmpIssueView(unittest.TestCase):
         test_counts_by_code_partial_and_excess()
 
     def test_difference(self):
-        test_difference_is_against_confirmed_not_requested()
+        test_difference_keeps_confirmed_shortage_and_distinguishes_partial_check()
 
 
 class TestPmpCards(unittest.TestCase):
@@ -743,3 +745,37 @@ class BrowserOpsUpdateRegression(unittest.TestCase):
         self.assertEqual({r[3] for r in materials}, {"Revisar fluxo"})
         self.assertTrue(all(r[6:9] == (None,None,None) for r in materials))
         out.close()
+
+    def test_full_issue_with_partial_check_is_not_excess(self):
+        from decimal import Decimal as D
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from pmp_issue_view import calculate, filter_orders, order_issue_table
+        from ops_conferencia_export import export_workbook
+
+        op, normal, explicit, excess = "12345678002", "00000001", "00000002", "00000003"
+        ctx = dict(cliente="Teste", descricao="Painel", faturamento="NI", carregamento="NI", patio="0")
+        rows = [
+            dict(op=op, codigo=sku, lote="L1", necessaria=D(100), atendida=D(checked),
+                 conferencia="2026-12-09", reporte="2026-12-09" if reported else "")
+            for sku, checked, reported in [(normal, 80, False), (explicit, 80, True), (excess, 100, True)]
+        ]
+        amounts = {(op,normal):D(100), (op,explicit):D(100), (op,excess):D(110)}
+        lots = {key:{"L1":qty} for key,qty in amounts.items()}
+        positive_report = {(op,normal):(("2026-12-09","A","RE1","999","L1",D(100)),)}
+        summary, detail = calculate({op:ctx},set(),rows,amounts,{op},lots,ops_movements=positive_report)
+        self.assertEqual(summary.iloc[0]["Baixas sem etapa"], 2)
+        self.assertEqual(summary.iloc[0]["Baixas a maior"], 1)
+        self.assertTrue(filter_orders(summary,"","Pendência de baixa").empty)
+        table=order_issue_table(detail,True).set_index("Código")
+        for sku in (normal,explicit):
+            self.assertIn("20 sem conferência registrada", table.at[sku,"Conclusão"])
+            self.assertNotIn("a maior", table.at[sku,"Conclusão"])
+        self.assertIn("Excesso líquido: 10", table.at[excess,"Conclusão"])
+        book=load_workbook(BytesIO(export_workbook(summary,detail)),read_only=True)
+        material={r[1]:r for r in list(book["Materiais"].values)[4:]}
+        self.assertEqual(material[normal][3], "Revisar fluxo")
+        self.assertEqual(material[normal][6:9], (None,None,None))
+        self.assertEqual(material[excess][3], "Baixa a maior")
+        self.assertEqual(material[excess][7], 10)
+        book.close()

@@ -23,7 +23,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 12
+VIEW_SCHEMA = 13
 
 
 def parse_plan(matrix):
@@ -337,11 +337,15 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             valid = bool(r["codigo"]) and need > ZERO
             reported = r["reportada"]
             has_report = valid and reported > EPS
+            # Quantidade já baixada dentro da necessidade, mas ainda sem
+            # registro equivalente de conferência: divergência de etapa.
+            partial_check = (valid and op in ops_seen and checked > EPS
+                             and checked + EPS < qty <= need + EPS)
             # Sem o reporte por material, a conferência comprova a referência
             # para excesso em OP já reportada, mas não autoriza apontar falta.
             checked_excess = (valid and not has_report and op in erp_reported_ops
                               and op in ops_seen and checked > EPS and qty - checked > EPS)
-            compare_issue = has_report or checked_excess
+            compare_issue = (has_report or checked_excess) and not partial_check
             has_reported |= has_report
             reference = checked if checked_excess else reported
             difference = reference - qty if compare_issue else None
@@ -374,9 +378,14 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             discrepancy = ""
             report_review = ""
             issue_without_check = ""
-            if valid and op in ops_seen and not has_report and checked <= EPS and qty > EPS:
+            if partial_check:
+                issue_without_check = ("Baixa registrada com conferência parcial · "
+                                       f"{_format_quantity(qty - checked)} sem conferência registrada. "
+                                       "Conferir o registro no Geral; não baixar novamente.")
+            elif valid and op in ops_seen and not has_report and checked <= EPS and qty > EPS:
                 missing = ("separação e conferência" if attended <= EPS else "conferência")
                 issue_without_check = f"Baixa registrada sem {missing} · Conferir o registro no Geral; não baixar novamente."
+            if issue_without_check:
                 issues_without_check += 1
                 flags.append("Baixa sem separação/conferência")
             possible_gap = None
