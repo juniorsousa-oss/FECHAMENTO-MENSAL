@@ -221,7 +221,7 @@ def _clear_prepared():
     st.session_state.pop("fm_reports_error", None)
 
 
-def render_reports(*, summaries: list[dict], imports: list[dict], competence: date | None = None) -> None:
+def render_reports(*, summaries: list[dict], imports: list[dict], competence: date | None = None, opening=()) -> None:
     """Três relatórios; período essencial visível, filtros secundários recolhidos.
 
     Preserva as chaves de sessão e todos os argumentos da exportação.
@@ -380,6 +380,7 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
             choice, period_key, tuple(warehouses), extra,
             [(row.get("competencia"), row.get("status"), row.get("importado_em"))
              for row in imports] if choice == REPORT_NAMES[0] else None,
+            list(opening) if choice == REPORT_NAMES[0] else None,
         )).encode("utf-8")).hexdigest()
 
         action = st.empty()
@@ -395,11 +396,14 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
             try:
                 with st.spinner("Gerando Excel…"):
                     if choice == REPORT_NAMES[0]:
-                        counts = reports.stock_data(summaries, imports, start, end)
+                        counts = reports.stock_data(summaries, imports, start, end, opening=opening)
                         if not counts["Resumo Geral"]:
                             raise _SemDados("Nenhuma competência possui resumo de estoque no período escolhido.")
                         trace.extend(_stock_trace(imports, [row[0] for row in counts["Evolução Mensal"]]))
-                        data = reports.export_stock(summaries, imports, start, end, trace=trace)
+                        if opening:
+                            trace.append(("Estoque inicial", "Saldo final do fechamento anterior, usado como abertura deste mês."))
+                        data = reports.export_stock(summaries, imports, start, end,
+                                                    trace=trace, opening=opening)
                         records = len(counts["Evolução Mensal"])
                         prefix = "ESTOQUE_FECHAMENTO"
                     elif choice == REPORT_NAMES[1]:

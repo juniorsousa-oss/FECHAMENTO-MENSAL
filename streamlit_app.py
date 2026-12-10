@@ -56,7 +56,7 @@ from cb_balance_math import (
 )
 from competence_calendar import default_analysis_month, latest_closed_month, selectable_months, snapshot_is_current
 from closing_dashboard import (
-    close_selected_month, official_closing_keys, read_quality_rows, valid_closing_base,
+    close_selected_month, official_closing_keys, opening_stock_rows, read_quality_rows, valid_closing_base,
 )
 
 import inventory_db as db
@@ -2511,12 +2511,13 @@ def tp_comparison_html(
     selected: date,
     previous_exists: bool,
     lookup: dict[tuple[str, str, str], dict],
+    *, opening_only: bool = False,
 ) -> str:
     rows = [
         '<div class="tp-table">',
         '<div class="tp-table-row tp-table-head">',
         '<div class="tp-table-cell">TIPO</div>',
-        f'<div class="tp-table-cell">{MONTHS_PT[previous.month] if previous_exists else "ESTOQUE INICIAL"}</div>',
+        f'<div class="tp-table-cell">{MONTHS_PT[previous.month] if previous_exists and not opening_only else "ESTOQUE INICIAL"}</div>',
         f'<div class="tp-table-cell">{MONTHS_PT[selected.month]}</div>',
         '</div>',
     ]
@@ -2570,6 +2571,7 @@ def export_tp_png(
     previous_exists: bool,
     lookup: dict[tuple[str, str, str], dict],
     config: dict,
+    *, opening_only: bool = False,
 ) -> bytes:
     """Gera o resumo mensal usando os mesmos valores da tabela por tipo."""
     from stock_value_png import render
@@ -2586,7 +2588,7 @@ def export_tp_png(
         final_total += float(final)
         rows.append((tp, money_br(initial), money_br(final)))
     return render(
-        f"{MONTHS_PT[previous.month]} {previous.year}" if previous_exists else "ESTOQUE INICIAL",
+        f"{MONTHS_PT[previous.month]} {previous.year}" if previous_exists and not opening_only else "ESTOQUE INICIAL",
         f"{MONTHS_PT[selected.month]} {selected.year}",
         rows,
         (money_br(initial_total if previous_exists else None), money_br(final_total)),
@@ -3191,6 +3193,7 @@ summary_map = {}
 available_months = []
 visible_months = []
 history_months = []
+public_opening = []
 
 if _needs_inventory_core:
     _force_central_fm = bool(
@@ -3218,6 +3221,14 @@ if _needs_inventory_core:
         data_error = str(exc)
 
     if not fm_admin:
+        if page in {"Dashboard", "Relatórios"}:
+            try:
+                public_opening = opening_stock_rows(
+                    live_competencia, imports, summaries, db.list_manual_closing_records(),
+                )
+            except Exception:
+                # Não tratar fechamento não verificado como saldo zero.
+                public_opening = []
         imports = public_month_rows(imports, live_competencia)
         summaries = public_month_rows(summaries, live_competencia)
 
@@ -3347,9 +3358,9 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
             _selected_month_query = selected_month.strftime("%Y-%m")
             if str(st.query_params.get("mes", "") or "") != _selected_month_query:
                 st.query_params["mes"] = _selected_month_query
-            _dashboard_summaries = list(summaries)
+            _dashboard_summaries = [*summaries, *public_opening]
             _dashboard_imports_by_month = dict(imports_by_month)
-            _dashboard_summary_map = dict(summary_map)
+            _dashboard_summary_map = summary_lookup(_dashboard_summaries)
             _dashboard_selected_context = central_parsed
             _reference_source = (
                 "ANALÍTICO GRAVADO"
@@ -3472,6 +3483,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
             previous = previous_month(selected_month)
             previous_exists = (
                 previous.isoformat() in _dashboard_imports_by_month
+                or (not fm_admin and selected_month == live_competencia and bool(public_opening))
             )
 
             _has_selected_snapshot = bool(import_info)
@@ -3527,7 +3539,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
             previous_status = str(
                 _dashboard_imports_by_month.get(previous.isoformat(), {}).get("status") or ""
             )
-            if previous_exists and previous_status != "VALIDO":
+            if fm_admin and previous_exists and previous_status != "VALIDO":
                 st.warning(
                     f"Estoque inicial com pendência na base de {month_label(previous)}."
                 )
@@ -3634,6 +3646,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                                 selected_month,
                                 previous_exists,
                                 _dashboard_summary_map,
+                                opening_only=not fm_admin,
                             ),
                             unsafe_allow_html=True,
                         )
@@ -3645,6 +3658,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                             previous_exists,
                             _dashboard_summary_map,
                             cfg,
+                            opening_only=not fm_admin,
                         )
                         download_left, download_right = st.columns([3.3, 1])
                         with download_right:
@@ -5160,7 +5174,8 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
         _report_month = default_analysis_month(
             str(st.query_params.get("mes", "") or ""), visible_months, live_competencia,
         )
-        render_reports(summaries=summaries, imports=imports, competence=_report_month)
+        render_reports(summaries=summaries, imports=imports, competence=_report_month,
+                       opening=public_opening)
 
     elif fm_admin:
         settings_view = st.segmented_control(

@@ -163,3 +163,33 @@ with patch.object(ui, "month_bounds", return_value=(date(2026,12,1), date(2026,1
         self.assertEqual(selected["200"][reports.OP_COLUMNS.index("Nota fiscal")], "NF-ATUAL-200")
         self.assertFalse(any("Cobertura de movimentos" in str(r) for r in book.worksheets[1].values))
         book.close()
+
+    def test_public_opening_uses_only_confirmed_prior_close_in_workbook(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from closing_dashboard import opening_stock_rows
+        from reports import export_stock
+
+        previous, current = "2026-12-01", "2027-01-01"
+        def summary(month, amount):
+            return {"competencia":month,"dimensao":"TOTAL","chave":"TOTAL","valor_total":amount,
+                    "private_metadata":"not included"}
+        old_base = {"competencia":previous,"importado_em":"confirmed-version",
+                    "status":"VALIDO","linhas_validas":2,"linhas_invalidas":0}
+        records = {previous:{"importado_em":"confirmed-version","modo":"MANUAL"}}
+        raw = [summary("2026-11-01", 99), summary(previous, 100),
+               {"competencia":previous,"dimensao":"PRODUTO","chave":"not included","valor_total":77},
+               summary(current, 130)]
+        month = date(2027,1,1)
+        self.assertFalse(opening_stock_rows(month, [old_base], raw, {}))
+        opening = opening_stock_rows(month, [old_base], raw, records)
+        self.assertEqual(len(opening), 1)
+        self.assertEqual(opening[0]["valor_total"], 100)
+        self.assertNotIn("private_metadata", opening[0])
+        book = load_workbook(BytesIO(export_stock(
+            [raw[-1]], [{"competencia":current}], month, date(2027,1,31), opening=opening)))
+        rows = list(book["Evolução Mensal"].values)[4:]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][:4], ("01/2027", 100, 130, 30))
+        self.assertFalse(any("not included" in str(row) for ws in book for row in ws.values))
+        book.close()
