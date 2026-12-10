@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 from ui import section_surface
+from period_access import business_today, is_admin
 
 import issue_check_ui as issue
 import kardex_group_config as kardex_groups
@@ -164,7 +165,11 @@ def _month_bounds(competence: date, today: date) -> tuple[date, date]:
 
 
 def _date_controls(competence: date | None = None):
-    today = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    today = business_today()
+    if not is_admin(st.session_state):
+        start, end = _month_bounds(today, today)
+        st.caption(f"Mês atual · {start:%m/%Y}")
+        return start, end, f"{start:%Y%m%d}_{end:%Y%m%d}"
     default_start, default_end = _month_bounds(competence or today, today)
     period_display = st.empty()
     with st.expander("Mais opções"):
@@ -366,7 +371,7 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
         )
 
         report_key = hashlib.sha256(repr((
-            reports.EXPORT_SCHEMA_VERSION,
+            reports.EXPORT_SCHEMA_VERSION, is_admin(st.session_state),
             choice, period_key, tuple(warehouses), extra,
             [(row.get("competencia"), row.get("status"), row.get("importado_em"))
              for row in imports] if choice == REPORT_NAMES[0] else None,

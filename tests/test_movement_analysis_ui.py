@@ -17,6 +17,8 @@ import movements as mv
 PROGRAM = """
 import sys
 import streamlit as st
+from period_access import authenticate_admin
+authenticate_admin(st.session_state, lambda *a, **k: [{"id": "test-admin", "role": "admin"}], "test", "fixture")
 sys.path.insert(0, "tests")
 from test_movement_analysis import record, imported
 import movements as mv

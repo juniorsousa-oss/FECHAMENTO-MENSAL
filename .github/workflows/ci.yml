@@ -6,6 +6,7 @@ on:
     paths:
       - 'streamlit_app.py'
       - 'competence_calendar.py'
+      - 'period_access.py'
       - 'central_fechamento_data.py'
       - 'central_movement_feeds.py'
       - 'central_closing_bundle.py'
@@ -70,6 +71,8 @@ jobs:
         run: pip install -r requirements.txt
       - name: Compilar
         run: python -m py_compile competence_calendar.py streamlit_app.py central_fechamento_data.py inventory_db.py report_parser.py cb_parser.py ui.py movements.py movement_store.py movement_analysis_ui.py issue_check.py issue_line_report.py lot_conference.py issue_check_ui.py pmp_issue_view.py ops_conferencia_export.py issue_check_export.py ops_lot_source.py master_plan.py operational_status.py catalog_types.py kardex_history.py reports.py reports_ui.py manual_issue_candidates.py manual_issue_ui.py cb_balance_math.py closing_purchases.py kardex_adjustments.py kardex_conditions.py kardex_group_config.py stock_accuracy.py stock_accuracy_daily.py
+      - name: Validar escopo por mês e acesso de administrador
+        run: python -m unittest discover -s tests -p 'test_period_access.py'
       - name: Validar competência e fonte das pendências do painel
         run: python -m unittest discover -s tests -p 'test_closing_dashboard.py'
       - name: Validar prévia diária da acurácia
