@@ -1041,6 +1041,7 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
                 file_data = export_workbook(
                     view, details, card_status=card_status, material_conclusion=material_conclusion,
                     context=" · ".join(source_versions),
+                    public_period=None if is_admin(st.session_state) else month_bounds(),
                 )
             st.download_button("Baixar Excel", file_data, FILENAME, MIME,
                                key="fm_pmp_export_file", on_click="ignore")

@@ -103,3 +103,63 @@ with patch.object(ui, "month_bounds", return_value=(date(2026,12,1), date(2026,1
         self.assertFalse(app.date_input)
         self.assertEqual([m.value for m in app.markdown if m.value.startswith("OPs:")],
                          ["OPs: 100, 200", "OPs: 100, 200"])
+
+    def test_public_ops_workbook_filters_both_sheets_and_masks_prior_billing(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        import ops_conferencia_export as export
+        from test_ops_conferencia_export import fixtures, sheet_rows
+
+        summary, details = fixtures()
+        summary.loc[:, "Data de reporte"] = "2026-11-30"
+        summary.loc[summary["OP"].eq("00123401"), "DT FAT."] = "21/11/2026"
+        summary.loc[summary["OP"].eq("00123402"), "DT FAT."] = "22/11/2026"
+        summary.loc[summary["OP"].eq("00123402"), "Data de reporte"] = "2026-12-04"
+        month = date(2026, 12, 1), date(2026, 12, 31)
+        payload = export.export_workbook(summary, details, public_period=month,
+                                         context="histórico reservado")
+        with BytesIO(payload) as file:
+            book = load_workbook(file)
+            rows = {r["OP"]: r for r in sheet_rows(book["OPs Geral"])}
+            material_ops = {r["OP"] for r in sheet_rows(book["Materiais"])}
+            self.assertNotIn("00123401", rows)
+            self.assertNotIn("00123401", material_ops)
+            self.assertIn("00123402", material_ops)
+            self.assertIsNone(rows["00123402"]["Faturamento"])
+            self.assertNotIn("histórico reservado", book["OPs Geral"]["A2"].value)
+            book.close()
+        book = load_workbook(BytesIO(export.export_workbook(summary, details)))
+        self.assertIn("00123401", {r["OP"] for r in sheet_rows(book["OPs Geral"])})
+        book.close()
+
+    def test_classic_public_issue_excel_never_exports_old_invoice_or_period(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        import pandas as pd
+        import reports
+
+        model = {
+            "ops": pd.DataFrame([
+                {"op":"100", "data_faturamento":"10/11/2026", "nota_fiscal":"NF-ANTIGA-100"},
+                {"op":"200", "data_faturamento":"09/12/2026", "nota_fiscal":"NF-ATUAL-200"},
+                {"op":"300", "data_faturamento":"18/11/2026", "nota_fiscal":"NF-ANTIGA-300"},
+            ]),
+            "items": pd.DataFrame([{"op":op, "codigo":"1"} for op in ("100","200","300")]),
+            "general": [{"op":"100","separacao":"2026-12-02"}],
+            "movements": [],
+            "history_meta": [{"periodo_inicio":"2026-01-01", "periodo_fim":"2026-12-10"}],
+        }
+        with self.assertRaisesRegex(ValueError, "única competência"):
+            reports.export_issues(model, None, None, public_month=True)
+        start, end = date(2026,12,1), date(2026,12,31)
+        book = load_workbook(BytesIO(reports.export_issues(
+            model, start, end, include_activity=True, public_month=True,
+            trace=[("Período", "12/2026")],
+        )))
+        selected = {r[0]: r for r in list(book.worksheets[0].values)[4:]}
+        self.assertEqual(set(selected), {"100", "200"})
+        self.assertIsNone(selected["100"][reports.OP_COLUMNS.index("Nota fiscal")])
+        self.assertIsNone(selected["100"][reports.OP_COLUMNS.index("Faturamento")])
+        self.assertEqual(selected["200"][reports.OP_COLUMNS.index("Nota fiscal")], "NF-ATUAL-200")
+        self.assertFalse(any("Cobertura de movimentos" in str(r) for r in book.worksheets[1].values))
+        book.close()

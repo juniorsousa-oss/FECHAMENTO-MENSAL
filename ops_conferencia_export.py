@@ -282,8 +282,20 @@ def _item_rows(source, *, has_ops, stale_ops=False):
     return []
 
 
-def export_workbook(view, details, *, card_status=None, material_conclusion=None, context="", stale_orders=()):
+def export_workbook(view, details, *, card_status=None, material_conclusion=None,
+                    context="", stale_orders=(), public_period=None):
     """Gera a lista de ação dos filtros; quantidades no resumo contam materiais, não unidades."""
+    if public_period is not None:
+        start, end = public_period
+        billing = pd.to_datetime(view["DT FAT."], format="%d/%m/%Y", errors="coerce")
+        reported = pd.to_datetime(view["Data de reporte"], format="%Y-%m-%d", errors="coerce")
+        in_month = billing.between(pd.Timestamp(start), pd.Timestamp(end))
+        in_month_report = reported.between(pd.Timestamp(start), pd.Timestamp(end))
+        view = view.loc[in_month | in_month_report].copy()
+        # Uma OP reportada no mês pode ter NF anterior ou posterior. O Excel
+        # público não expõe a data de faturamento fora da competência.
+        view.loc[~in_month.loc[view.index], "DT FAT."] = ""
+        context = f"Mês atual · {start:%m/%Y}"
     output = BytesIO()
     book = Workbook(write_only=True)
     ws_ops = _worksheet(book, "OPs Geral", OP_COLUMNS, OP_BANDS, context, "B")

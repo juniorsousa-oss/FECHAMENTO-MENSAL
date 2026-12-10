@@ -585,8 +585,11 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
                   *, statuses: set[str] | None = None, alerts_only: bool = False,
                   material_types: set[str] | None = None,
                   include_activity: bool = False,
-                  trace: list[tuple[str, object]] | None = None) -> bytes:
+                  trace: list[tuple[str, object]] | None = None,
+                  public_month: bool = False) -> bytes:
     """Espelha cabeçalho da OP + campos validados do R3, inclusive previsão."""
+    if public_month and (start is None or end is None or (start.year, start.month) != (end.year, end.month)):
+        raise ValueError("A exportação pública exige uma única competência.")
     selected_ops, selected_codes = _issue_selection(
         model, start, end, statuses=statuses, alerts_only=alerts_only,
         material_types=material_types,
@@ -602,6 +605,11 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
     )
     import lot_conference
     for values, has_alert in records:
+        if public_month:
+            billing = OP_COLUMNS.index("Faturamento")
+            invoice = OP_COLUMNS.index("Nota fiscal")
+            if not _between(values[billing], start, end):
+                values[billing] = values[invoice] = None
         wb.add(
             "Conferência de Baixas", values,
             alert=has_alert,
@@ -610,7 +618,7 @@ def export_issues(model: dict, start: date | None = None, end: date | None = Non
     if trace:
         labels = list(trace)
         ops_meta = next(iter(model.get("history_meta") or []), {})
-        if ops_meta.get("periodo_inicio") and ops_meta.get("periodo_fim"):
+        if not public_month and ops_meta.get("periodo_inicio") and ops_meta.get("periodo_fim"):
             labels.append(("Cobertura de movimentos · OPS aplicado",
                            f"{ops_meta['periodo_inicio']} a {ops_meta['periodo_fim']}"))
         labels.extend([
