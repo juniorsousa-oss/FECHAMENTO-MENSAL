@@ -348,7 +348,7 @@ STOCK_HEADERS = ["Competência", "Estoque inicial (R$)", "Estoque final (R$)",
 
 
 def stock_data(summaries: list[dict], imports: list[dict],
-               start: date | None = None, end: date | None = None) -> dict:
+               start: date | None = None, end: date | None = None, *, opening=()) -> dict:
     """Reusa o valor_total mensal do Dashboard; não soma meses como saldo."""
     _period(start, end)
     imports_map = {str(x.get("competencia") or "")[:10]: x for x in imports}
@@ -361,11 +361,20 @@ def stock_data(summaries: list[dict], imports: list[dict],
     months = [d for d in months if (start is None or d.year * 12 + d.month >= start.year * 12 + start.month)
               and (end is None or d.year * 12 + d.month <= end.year * 12 + end.month)]
     all_month_keys = set(imports_map)
+    opening_keys = set()
+    if start and end and start.replace(day=1) == end.replace(day=1):
+        expected_opening = date(start.year - (start.month == 1), start.month - 1 or 12, 1).isoformat()
+        snapshot = [row for row in opening if row.get("competencia") == expected_opening]
+        if any(row.get("dimensao") == row.get("chave") == "TOTAL"
+               and row.get("valor_total") is not None for row in snapshot):
+            opening_keys.add(expected_opening)
+            for row in snapshot:
+                values[(expected_opening, row["dimensao"], row["chave"])] = float(row["valor_total"] or 0)
     entries = []
     for month in months:
         key = month.isoformat()
         prev = date(month.year - (month.month == 1), month.month - 1 or 12, 1)
-        prior_exists = prev.isoformat() in all_month_keys
+        prior_exists = prev.isoformat() in (all_month_keys | opening_keys)
         prior_key = prev.isoformat()
         final = values.get((key, "TOTAL", "TOTAL"))
         initial = values.get((prior_key, "TOTAL", "TOTAL")) if prior_exists else None
@@ -388,7 +397,7 @@ def stock_data(summaries: list[dict], imports: list[dict],
             }
             for code in sorted(codes):
                 final = values.get((key, dim, prefix + code), 0.0)
-                initial = values.get((prev, dim, prefix + code), 0.0) if prev in all_month_keys else None
+                initial = values.get((prev, dim, prefix + code), 0.0) if prev in (all_month_keys | opening_keys) else None
                 change = final - initial if initial is not None else None
                 percent = change / abs(initial) if initial not in (None, 0) else None
                 results.append([common[0], code, initial, final, change, percent, common[5], common[6]])
@@ -403,8 +412,8 @@ def stock_data(summaries: list[dict], imports: list[dict],
 
 def export_stock(summaries: list[dict], imports: list[dict],
                  start: date | None = None, end: date | None = None, *,
-                 trace: list[tuple[str, object]] | None = None) -> bytes:
-    data = stock_data(summaries, imports, start, end)
+                 trace: list[tuple[str, object]] | None = None, opening=()) -> bytes:
+    data = stock_data(summaries, imports, start, end, opening=opening)
     wb = _Excel()
     for name, rows in data.items():
         headers = STOCK_HEADERS if name in ("Resumo Geral", "Evolução Mensal") else [

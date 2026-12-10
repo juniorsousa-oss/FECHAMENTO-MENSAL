@@ -64,3 +64,20 @@ def close_selected_month(month, live_month, expected_base, confirmed, read_impor
     if key in official_closing_keys(imports, read_records()):
         return
     write(key, {"modo": "MANUAL", "importado_em": expected_base})
+
+
+def opening_stock_rows(live_month, imports, summaries, records):
+    """Projeta só valores de abertura; nunca cria um mês navegável."""
+    from datetime import timedelta
+
+    prior_key = (live_month.replace(day=1) - timedelta(days=1)).replace(day=1).isoformat()
+    prior_imports = [entry for entry in imports if entry.get("competencia") == prior_key]
+    if prior_key not in official_closing_keys(prior_imports, records):
+        return []
+    snapshot = [row for row in summaries if row.get("competencia") == prior_key]
+    if not any(row.get("dimensao") == row.get("chave") == "TOTAL"
+               and row.get("valor_total") is not None for row in snapshot):
+        return []
+    fields = ("competencia", "dimensao", "chave", "armz", "tp", "valor_total")
+    return [{field: row.get(field) for field in fields} for row in snapshot
+            if row.get("dimensao") in {"TOTAL", "ARMZ", "TP"}]
