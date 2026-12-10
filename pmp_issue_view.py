@@ -15,6 +15,7 @@ import issue_check as check
 import master_plan
 import movements as mv
 import ops_lot_source
+from period_access import is_admin, month_bounds
 from op_products_table import render_products_table
 
 ZERO = Decimal(0)
@@ -622,7 +623,7 @@ def sync_browser_storage():
         )
 
 
-def source_controls(tokens=(), price_token=None):
+def source_controls(tokens=(), price_token=None, *, admin=True):
     manual = st.session_state.get(MANUAL_KEY, {})
     pending = bool(st.session_state.get(BROWSER_JOB))
     with st.expander("Atualizar bases"):
@@ -633,6 +634,12 @@ def source_controls(tokens=(), price_token=None):
             st.caption(f"Cadastros · último preço de compra V{version} · {central.format_dt(updated)}")
         else:
             st.caption("Cadastros · preço de compra indisponível.")
+        if not admin:
+            if st.button("RELER BASES DA CENTRAL", key="fm_pmp_refresh"):
+                load_central.clear()
+                load.clear()
+                st.rerun()
+            return
         for key, entry in manual.items():
             action = "COMPLEMENTO SALVO NESTE NAVEGADOR" if key == "ops" else "SALVO NESTE NAVEGADOR"
             st.caption(f"{LABELS[key]} · {action}: {entry['name']}")
@@ -1194,11 +1201,13 @@ def render():
 
 
 def render_view():
-    sync_browser_storage()
-    if not st.session_state.get(BROWSER_READY):
+    admin = is_admin(st.session_state)
+    if admin:
+        sync_browser_storage()
+    if admin and not st.session_state.get(BROWSER_READY):
         st.caption("Verificando se há bases salvas neste navegador…")
         return
-    manual = st.session_state.get(MANUAL_KEY, {})
+    manual = st.session_state.get(MANUAL_KEY, {}) if admin else {}
     tokens = ()
     price_token = None
     try:
@@ -1231,11 +1240,11 @@ def render_view():
             f"{exc} A conferência não foi calculada com bases incompletas. "
             "Quando a conexão voltar, use Atualizar bases → Reler bases da Central."
         )
-        source_controls(tokens, price_token)
+        source_controls(tokens, price_token, admin=admin)
         return
     except Exception as exc:
         st.error(f"Não foi possível consolidar as bases: {exc}")
-        source_controls(tokens, price_token)
+        source_controls(tokens, price_token, admin=admin)
         return
     with st.expander("Filtros", expanded=False):
         a, b = st.columns([2, 1])
@@ -1243,12 +1252,16 @@ def render_view():
         type_control, period_control = st.columns([1, 1])
         date_mode = type_control.radio(
             "Filtrar período por", ("Reporte", "Faturamento", "Ambos"),
-            index=1, horizontal=True, key="fm_pmp_period_mode",
+            index=1 if admin else 2, horizontal=True, key="fm_pmp_period_mode",
         )
-        period = period_control.date_input(
-            "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
-            help="Reporte usa a primeira data da OP no Relatório de OPs. Em Ambos, entra a OP se o reporte ou o faturamento estiver no período."
-        )
+        if admin:
+            period = period_control.date_input(
+                "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
+                help="Reporte usa a primeira data da OP no Relatório de OPs. Em Ambos, entra a OP se o reporte ou o faturamento estiver no período."
+            )
+        else:
+            period = month_bounds()
+            period_control.caption(f"Mês atual · {period[0]:%m/%Y}")
         scoped = order_period_scope(
             summary, billing_range=period if date_mode != "Reporte" else (),
             report_range=period if date_mode != "Faturamento" else (),
@@ -1256,7 +1269,7 @@ def render_view():
         )
         mode = render_order_mode(b, scoped, period_selected=bool(period))
     view = filter_orders(scoped, query, mode)
-    filter_state = (query, mode, period, date_mode if period else None, tokens)
+    filter_state = (query, mode, period, date_mode if period else None, tokens, admin)
     if st.session_state.get("fm_pmp_page_filters") != filter_state:
         st.session_state["fm_pmp_page_filters"] = filter_state
         st.session_state["fm_pmp_page"] = 1
@@ -1270,9 +1283,9 @@ def render_view():
                         help="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.")
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
-        source_controls(tokens, price_token)
+        source_controls(tokens, price_token, admin=admin)
         exports(view, details, tokens=tokens, price_token=price_token, manual=manual)
         return
     render_cards(view, details, positions)
-    source_controls(tokens, price_token)
+    source_controls(tokens, price_token, admin=admin)
     exports(view, details, tokens=tokens, price_token=price_token, manual=manual)

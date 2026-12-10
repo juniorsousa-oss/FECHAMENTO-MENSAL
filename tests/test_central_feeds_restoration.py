@@ -51,6 +51,8 @@ class CentralRestorationTests(TestCase):
         app = AppTest.from_string("""
 import pandas as pd
 import streamlit as st
+from period_access import authenticate_admin
+authenticate_admin(st.session_state, lambda *a, **k: [{"id": "test-admin", "role": "admin"}], "test", "fixture")
 import movement_analysis_ui as ui
 frame = pd.DataFrame([{'competencia': '2000-01', 'armazem': 'S2'}])
 view = ui._context(frame, [], [])

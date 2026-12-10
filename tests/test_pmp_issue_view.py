@@ -244,6 +244,9 @@ class TestReportAndLots(unittest.TestCase):
         program = '''
 from unittest.mock import patch
 from decimal import Decimal as D
+import streamlit as st
+from period_access import authenticate_admin
+authenticate_admin(st.session_state, lambda *a, **k: [{"id": "test-admin", "role": "admin"}], "test", "fixture")
 import pmp_issue_view as p
 ctx={"cliente":"Teste","descricao":"Painel","faturamento":"NI",
      "carregamento":"NI","patio":"1"}

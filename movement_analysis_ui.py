@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
+from period_access import business_today, is_admin
 from ui import section_surface
 
 import movement_store as store
@@ -508,7 +509,14 @@ def _period_warehouses(frame, coverage, month, mode):
 
 
 def _context(frame, imports, coverage=None):
-    current_month = datetime.now(ZoneInfo("America/Sao_Paulo")).strftime("%Y-%m")
+    current_month = business_today().strftime("%Y-%m")
+    if not is_admin(st.session_state):
+        frame = frame.loc[frame["competencia"].eq(current_month)]
+        covered = [m for m in coverage or [] if m["competencia"] == current_month]
+        warehouses = _period_warehouses(frame, covered, current_month, "MÊS SELECIONADO")
+        st.caption(f"Mês atual · {current_month[5:]}/{current_month[:4]}")
+        selected = _multiselect("Armazéns", warehouses, "fm_mov_public_wh") if len(warehouses) > 1 else warehouses
+        return frame.loc[frame["armazem"].isin(selected)] if selected else frame
     months = sorted({current_month} | set(frame["competencia"].unique())
                     | {m["competencia"] for m in coverage or []})
     requested = str(st.query_params.get("mes") or "")
@@ -1046,6 +1054,8 @@ def _exports(frame, model, token, *, include_history=True):
 
 def render_results(model, imports):
     scope = _context(model["frame"], imports, model.get("coverage_metas"))
+    admin = is_admin(st.session_state)
+    areas = AREAS if admin else [name for name in AREAS if name != "Cadastros"]
     area = st.session_state.get("fm_mov_area")
     # Reaproveita sessões antigas sem reabrir os menus descontinuados.
     area = {
@@ -1055,12 +1065,12 @@ def render_results(model, imports):
         "Classificação": "Cadastros",
         "Cadastro TES": "Cadastros",
     }.get(area, area)
-    if area not in AREAS:
-        area = AREAS[0]
+    if area not in areas:
+        area = areas[0]
     st.session_state.fm_mov_area = area
     navigation_key = "fm_mov_nav_area_" + str(AREAS.index(area))
     with st.container(key="fm_mov_navigation"):
-        st.segmented_control("Funções da análise", AREAS, key=navigation_key, selection_mode="single",
+        st.segmented_control("Funções da análise", areas, key=navigation_key, selection_mode="single",
                              default=area, required=True, on_change=_area_changed, args=(navigation_key,),
                              format_func=lambda value: AREA_LABELS.get(value, value),
                              label_visibility="collapsed", width="stretch")
@@ -1079,9 +1089,10 @@ def render_results(model, imports):
         if area != "Visão geral":
             band(*headers[area])
         if area == "Fontes e relatórios":
-            _import_registry(model)
-            _exports(scope, model, _view_token(scope))
-            if model["duplicates"]:
+            if admin:
+                _import_registry(model)
+            _exports(scope, model, _view_token(scope), include_history=admin)
+            if admin and model["duplicates"]:
                 st.caption(f"Importações sobrepostas: {count(model['duplicates'])} repetições reconhecidas, sem soma em duplicidade.")
             return
         view = _consultation_filters(scope, area) if area in FILTER_AREAS else scope
@@ -1122,7 +1133,8 @@ def render_movement_analysis():
     frame = model["frame"]
     if frame.empty:
         st.info("O histórico não possui movimentações.")
-        _import_registry(model)
+        if is_admin(st.session_state):
+            _import_registry(model)
         return
     render_results(model, imports)
 

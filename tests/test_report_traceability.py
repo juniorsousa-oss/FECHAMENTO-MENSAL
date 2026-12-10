@@ -65,6 +65,8 @@ class ReportTraceabilityTests(unittest.TestCase):
 
         app = AppTest.from_string("""
 import streamlit as st
+from period_access import authenticate_admin
+authenticate_admin(st.session_state, lambda *a, **k: [{"id": "test-admin", "role": "admin"}], "test", "fixture")
 import reports_ui
 reports_ui.render_reports(
     summaries=[{'competencia': '2020-01-01', 'dimensao': 'TOTAL', 'chave': 'TOTAL', 'valor_total': 120}],

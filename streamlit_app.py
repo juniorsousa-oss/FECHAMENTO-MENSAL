@@ -3015,6 +3015,19 @@ api_summary = api_sources_summary(
     api_sources_error,
 )
 
+from period_access import business_today, public_month_rows, render_access
+
+fm_admin = render_access(st, db.rpc)
+live_competencia = month_start(business_today())
+allowed_pages = PAGES if fm_admin else [p for p in PAGES if p != "Configurações"]
+if not fm_admin:
+    # Não aceitar competência histórica vinda de URL.
+    for _parameter in ("mes", "mes_cb"):
+        if _parameter in st.query_params and st.query_params[_parameter] != live_competencia.strftime("%Y-%m"):
+            st.query_params[_parameter] = live_competencia.strftime("%Y-%m")
+    if st.query_params.get("pagina") == "Configurações":
+        st.query_params["pagina"] = PAGES[0]
+
 # A URL é lida somente na primeira execução da sessão.
 # Depois disso, a navegação é 100% via session_state, evitando reload completo do navegador.
 if "_fm_nav_initialized" not in st.session_state:
@@ -3022,19 +3035,19 @@ if "_fm_nav_initialized" not in st.session_state:
         st.query_params.get("pagina", "") or ""
     ).strip()
     st.session_state.nav_page = (
-        query_page if query_page in PAGES else PAGES[0]
+        query_page if query_page in allowed_pages else PAGES[0]
     )
     st.session_state["_fm_nav_initialized"] = True
 
 page = str(
     st.session_state.get("nav_page") or PAGES[0]
 )
-if page not in PAGES:
+if page not in allowed_pages:
     page = PAGES[0]
     st.session_state.nav_page = page
 
 def _set_fm_page(target: str) -> None:
-    if target in PAGES:
+    if target in allowed_pages:
         st.session_state.nav_page = target
 
 
@@ -3109,7 +3122,8 @@ _sidebar_status_class = {
 with st.sidebar:
     with st.container(key="setta_route_list"):
         st.html('<div class="sidebar-brand">Navegação</div>')
-        for _index, internal_page in enumerate(PAGES):
+        for internal_page in allowed_pages:
+            _index = PAGES.index(internal_page)
             if internal_page == "Configurações":
                 st.html('<div class="sidebar-section-label">Sistema</div>')
             st.button(
@@ -3166,7 +3180,6 @@ current_competencia = previous_month(
     month_start(datetime.now(TZ).date())
 )
 # Posição corrente acompanha o calendário; fechamento usa a competência anterior.
-live_competencia = month_start(datetime.now(TZ).date())
 central_balance_preview = []
 imports = []
 summaries = []
@@ -3203,6 +3216,10 @@ if _needs_inventory_core:
         imports = []
         summaries = []
         data_error = str(exc)
+
+    if not fm_admin:
+        imports = public_month_rows(imports, live_competencia)
+        summaries = public_month_rows(summaries, live_competencia)
 
     persisted_import_keys = {
         str(row.get("competencia") or "")[:10]
@@ -3283,6 +3300,8 @@ if _needs_inventory_core:
         live_competencia,
         current_competencia,
     )
+    if not fm_admin:
+        visible_months = [live_competencia]
     # O histórico mantém as bases carregadas e a prévia vigente,
     # mas a situação oficial é consultada separadamente.
     history_months = [
@@ -3298,7 +3317,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
         dashboard_closing_month = previous_month(live_competencia)
         try:
             _official_closed_keys = official_closing_keys(
-                imports, db.list_manual_closing_records()
+                imports, db.list_manual_closing_records() if fm_admin else []
             )
             _closing_status_available = not bool(data_error)
         except Exception:
@@ -3481,7 +3500,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                 else:
                     st.metric("Fechamento", "Em andamento")
                     last_closed = latest_closed_month(_official_closed_keys, live_competencia)
-                    if last_closed:
+                    if fm_admin and last_closed:
                         st.caption(f"Último fechamento confirmado: {month_label(last_closed)}")
                 _close_action_slot = st.container()
 
@@ -3513,9 +3532,13 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                     f"Estoque inicial com pendência na base de {month_label(previous)}."
                 )
 
+            _dashboard_views = ["Resumo", "Armazém", "Tipo"] if _has_selected_snapshot else ["Resumo"]
+            if fm_admin:
+                _dashboard_views.append("Histórico")
+            if st.session_state.get("fm_dashboard_detail") not in (None, *_dashboard_views):
+                st.session_state.pop("fm_dashboard_detail", None)
             dashboard_detail = st.segmented_control(
-                "Visualização do painel", (["Resumo", "Armazém", "Tipo", "Histórico"]
-                                            if _has_selected_snapshot else ["Resumo", "Histórico"]),
+                "Visualização do painel", _dashboard_views,
                 default="Resumo", required=True, width="stretch",
                 key="fm_dashboard_detail", label_visibility="collapsed",
             )
@@ -3766,7 +3789,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
 
 
 
-        if visible_months and _selected_historical and _closing_status_available and not _closed:
+        if fm_admin and visible_months and _selected_historical and _closing_status_available and not _closed:
             with _close_action_slot:
                 if not valid_closing_base(_saved_base):
                     st.caption("Para fechar, importe uma base válida do período em Configurações → Alimentadores → Analítico.")
@@ -3826,6 +3849,8 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
             def _update_cb_month_link():
                 st.query_params["mes_cb"] = st.session_state["cb_month"].strftime("%Y-%m")
 
+            if not fm_admin and st.session_state.get("cb_month") not in (None, live_competencia):
+                st.session_state.pop("cb_month", None)
             cb_month = st.selectbox(
                 "Competência da conferência",
                 visible_months,
@@ -4816,6 +4841,8 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                 if _cb_stage == "Finalizar":
                     try:
                         _adjustment_history = load_cb_adjustment_history()
+                        if not fm_admin:
+                            _adjustment_history = public_month_rows(_adjustment_history, live_competencia)
                         _adjustment_history_error = ""
                     except Exception as exc:
                         _adjustment_history = []
@@ -5135,7 +5162,7 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
         )
         render_reports(summaries=summaries, imports=imports, competence=_report_month)
 
-    else:
+    elif fm_admin:
         settings_view = st.segmented_control(
             "Área de configurações",
             ["STATUS API", "ALIMENTADORES", "MENU", "REGRAS", "DESEMPENHO"],
