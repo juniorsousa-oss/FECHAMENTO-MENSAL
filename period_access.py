@@ -72,17 +72,17 @@ def access_level(session):
 
 def render_access(st, rpc):
     admin = access_level(st.session_state)
-    with st.popover("Modo administrador" if admin else "Acesso ADM",
-                    icon=":material/lock_open:" if admin else ":material/lock:",
-                    width="stretch"):
+    with st.expander("Sessão ADM" if admin else "Entrar como ADM",
+                     icon=":material/lock_open:" if admin else ":material/lock:",
+                     expanded=False):
         if admin:
-            st.caption("Histórico e configurações liberados nesta sessão.")
+            st.caption("Histórico completo liberado.")
             if st.button("Sair do modo administrador", key="fm_admin_logout", width="stretch"):
                 st.session_state.pop(ADMIN_KEY, None)
                 reset_access_state(st.session_state)
                 st.rerun()
         else:
-            st.caption("Entre para consultar e exportar o histórico completo.")
+            st.caption("Consulta e exportação do histórico.")
             with st.form("fm_admin_login", clear_on_submit=True, border=False):
                 login = st.text_input("Usuário ou e-mail")
                 password = st.text_input("Senha", type="password")

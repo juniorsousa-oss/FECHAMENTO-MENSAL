@@ -3110,7 +3110,6 @@ render_shell(
     title=str(cfg.get("title") or "Fechamento Mensal"),
     page_label=_fm_page_label(page),
     route_id=PAGES.index(page),
-    access_control=lambda: render_access(st, db.rpc),
 )
 
 _sidebar_status_class = {
@@ -3140,6 +3139,10 @@ with st.sidebar:
                 on_click=_set_fm_page,
                 args=(internal_page,),
             )
+
+    with st.container(key="fm_sidebar_access"):
+        st.html('<div class="sidebar-section-label">Administração</div>')
+        render_access(st, db.rpc)
 
     with st.container(key="fm_sidebar_status"):
         st.html(
