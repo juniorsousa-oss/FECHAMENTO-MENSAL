@@ -3017,9 +3017,9 @@ api_summary = api_sources_summary(
     api_sources_error,
 )
 
-from period_access import business_today, public_month_rows, render_access
+from period_access import access_level, business_today, public_month_rows, render_access
 
-fm_admin = render_access(st, db.rpc)
+fm_admin = access_level(st.session_state)
 live_competencia = month_start(business_today())
 allowed_pages = PAGES if fm_admin else [p for p in PAGES if p != "Configurações"]
 if not fm_admin:
@@ -3110,6 +3110,7 @@ render_shell(
     title=str(cfg.get("title") or "Fechamento Mensal"),
     page_label=_fm_page_label(page),
     route_id=PAGES.index(page),
+    access_control=lambda: render_access(st, db.rpc),
 )
 
 _sidebar_status_class = {

@@ -63,33 +63,39 @@ def public_month_rows(rows, month: date):
     return [row for row in rows if str(row.get("competencia") or "")[:10] == key]
 
 
-def render_access(st, rpc):
-    if not is_admin(st.session_state) and ADMIN_KEY in st.session_state:
-        st.session_state.pop(ADMIN_KEY, None)
-        reset_access_state(st.session_state)
+def access_level(session):
+    if not is_admin(session) and ADMIN_KEY in session:
+        session.pop(ADMIN_KEY, None)
+        reset_access_state(session)
+    return is_admin(session)
 
-    with st.sidebar:
-        if is_admin(st.session_state):
-            st.caption("Administrador · acesso ao histórico completo")
+
+def render_access(st, rpc):
+    admin = access_level(st.session_state)
+    with st.popover("Modo administrador" if admin else "Acesso ADM",
+                    icon=":material/lock_open:" if admin else ":material/lock:",
+                    width="stretch"):
+        if admin:
+            st.caption("Histórico e configurações liberados nesta sessão.")
             if st.button("Sair do modo administrador", key="fm_admin_logout", width="stretch"):
                 st.session_state.pop(ADMIN_KEY, None)
                 reset_access_state(st.session_state)
                 st.rerun()
         else:
-            with st.expander("Login de administrador"):
-                with st.form("fm_admin_login", clear_on_submit=True):
-                    login = st.text_input("Usuário ou e-mail")
-                    password = st.text_input("Senha", type="password")
-                    submitted = st.form_submit_button("Entrar como administrador", width="stretch")
-                if submitted:
-                    try:
-                        accepted = authenticate_admin(st.session_state, rpc, login, password)
-                    except Exception:
-                        st.error("Não foi possível validar o login. Tente novamente.")
+            st.caption("Entre para consultar e exportar o histórico completo.")
+            with st.form("fm_admin_login", clear_on_submit=True, border=False):
+                login = st.text_input("Usuário ou e-mail")
+                password = st.text_input("Senha", type="password")
+                submitted = st.form_submit_button("Entrar", type="primary", width="stretch")
+            if submitted:
+                try:
+                    accepted = authenticate_admin(st.session_state, rpc, login, password)
+                except Exception:
+                    st.error("Não foi possível validar o login. Tente novamente.")
+                else:
+                    if accepted:
+                        reset_access_state(st.session_state)
+                        st.rerun()
                     else:
-                        if accepted:
-                            reset_access_state(st.session_state)
-                            st.rerun()
-                        else:
-                            st.error("Credenciais inválidas ou conta sem permissão de administrador.")
+                        st.error("Credenciais inválidas ou conta sem permissão de administrador.")
     return is_admin(st.session_state)

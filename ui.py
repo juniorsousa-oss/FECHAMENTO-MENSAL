@@ -287,7 +287,7 @@ def _setta_asset_b64(name: str) -> str:
     return base64.b64encode((ROOT / "assets" / name).read_bytes()).decode("ascii")
 
 
-def render_shell(*, title: str, page_label: str, route_id: int) -> None:
+def render_shell(*, title: str, page_label: str, route_id: int, access_control=None) -> None:
     """Visual reference: the fixed Setta shell shared by MRP and Inventário."""
     assets = ROOT / "assets"
     font = _setta_asset_b64("outfit-latin.woff2")
@@ -310,11 +310,20 @@ def render_shell(*, title: str, page_label: str, route_id: int) -> None:
         '<div class="setta-inv-route-loader" role="status" aria-live="polite">Atualizando…</div>'
     )
     st.html(top + f'<script>{navigation}</script>', unsafe_allow_javascript=True)
-    st.html(
+    intro = (
         f'<div class="setta-inv-intro" data-setta-route="{int(route_id)}">'
         f'<div class="setta-inv-breadcrumb">Fechamento mensal / {escape(page_label)}</div>'
         f'<h1>{escape(page_label)}</h1></div>'
     )
+    if access_control is None:
+        st.html(intro)
+    else:
+        with st.container(key="fm_page_heading"):
+            heading, access = st.columns([4, 1.2], vertical_alignment="center")
+            heading.html(intro)
+            with access:
+                access_control()
+
 
 
 @contextmanager
