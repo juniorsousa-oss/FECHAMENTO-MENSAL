@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 from ui import section_surface
-from period_access import business_today, is_admin
+from period_access import business_today, is_admin, public_month_rows
 
 import issue_check_ui as issue
 import kardex_group_config as kardex_groups
@@ -227,6 +227,11 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
     Preserva as chaves de sessão e todos os argumentos da exportação.
     As alterações são apenas visuais: não reclassificam ou alteram fontes.
     """
+    admin = is_admin(st.session_state)
+    if not admin:
+        month = business_today()
+        imports = public_month_rows(imports, month)
+        summaries = public_month_rows(summaries, month)
     choice = st.radio(
         "Relatório", REPORT_NAMES, horizontal=True, key="fm_reports_kind",
     )
@@ -371,7 +376,7 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
         )
 
         report_key = hashlib.sha256(repr((
-            reports.EXPORT_SCHEMA_VERSION, is_admin(st.session_state),
+            reports.EXPORT_SCHEMA_VERSION, admin,
             choice, period_key, tuple(warehouses), extra,
             [(row.get("competencia"), row.get("status"), row.get("importado_em"))
              for row in imports] if choice == REPORT_NAMES[0] else None,
@@ -421,7 +426,7 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
                         )
                         missing = len(audit["excluded_missing_billing"])
                         outside = len(audit["excluded_outside_billing"])
-                        if not extra["include_activity"] and (missing or outside):
+                        if admin and not extra["include_activity"] and (missing or outside):
                             audit_notes.append(
                                 f"Filtro somente por faturamento: {missing} OP(s) "
                                 "sem data válida (NI ou inválida) e "
@@ -459,18 +464,22 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
                         if not rows:
                             raise _SemDados("Nenhuma OP ou material corresponde ao recorte selecionado.")
                         date_column = reports.OP_COLUMNS.index("Faturamento")
-                        bills = {day.strftime("%Y-%m") for row in rows if (day := reports._date(row[date_column]))}
+                        bills = {day.strftime("%Y-%m") for row in rows
+                                 if (day := reports._date(row[date_column]))
+                                 and (admin or start <= day <= end)}
                         trace.extend([
                             ("Competências de faturamento das linhas", ", ".join(f"{month[5:]}/{month[:4]}" for month in sorted(bills)) or "Nenhuma data válida nas linhas"),
                             ("Base de data da OP", "Consulte Faturamento em cada linha; pode estar vazio quando incluída por atividade."),
                             ("Data de referência da conferência", model.get("as_of")),
                             ("Armazéns efetivamente consultados", model.get("warehouses")),
                         ])
-                        trace.extend(model.get("export_source_trace") or [])
+                        if admin:
+                            trace.extend(model.get("export_source_trace") or [])
                         data = reports.export_issues(
                             model, start, end, statuses=statuses,
                             alerts_only=extra["alerts"], material_types=types,
-                            include_activity=extra["include_activity"], trace=trace)
+                            include_activity=extra["include_activity"], trace=trace,
+                            public_month=not admin)
                         records = len(rows)
                         prefix = "CONFERENCIA_BAIXAS"
                     else:
@@ -490,7 +499,8 @@ def render_reports(*, summaries: list[dict], imports: list[dict], competence: da
                             group_config=group_config)
                         if frame.empty:
                             raise _SemDados("Nenhuma movimentação KARDEX corresponde ao recorte.")
-                        trace.extend(_kardex_trace(model, frame, start, end))
+                        if admin:
+                            trace.extend(_kardex_trace(model, frame, start, end))
                         profile = group_config.get("planilha_setta")
                         if profile and kardex_groups.planilha_mask(frame, group_config).any():
                             trace.extend([

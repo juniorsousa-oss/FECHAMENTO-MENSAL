@@ -1009,6 +1009,11 @@ def _catalog(frame):
                      height=_grid_height(len(rows), 550))
 
 def _exports(frame, model, token, *, include_history=True):
+    if not is_admin(st.session_state):
+        include_history = False
+        month = business_today().strftime("%Y-%m")
+        frame = frame.loc[frame["competencia"].eq(month)]
+        token = _view_token(frame, "public-" + month)
     title = "EXPORTAR RELATÓRIOS" if include_history else "EXPORTAR REGISTROS DESTA CONSULTA"
     try:
         group_config = _groups_read()
