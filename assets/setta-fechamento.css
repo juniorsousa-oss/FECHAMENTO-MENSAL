@@ -244,3 +244,20 @@ body:has(.setta-shell-marker) [data-testid="stMain"] button[data-testid*="primar
  .fm-prod .fm-prod-mobile-label{display:block;margin-bottom:.05rem;font-size:.63rem;font-weight:600;color:#404950;overflow-wrap:anywhere}
  .fm-prod .fm-prod-result{padding:.48rem .68rem .64rem}
 }
+
+/* Sessão ADM: área própria entre a navegação e o status, na mesma coluna. */
+.st-key-fm_sidebar_access{width:100%;max-width:176px;margin:10px auto 0;gap:0!important}
+.st-key-fm_sidebar_access .sidebar-section-label{margin-top:0}
+.st-key-fm_sidebar_access [data-testid="stExpander"] details{
+  border:1px solid #626262!important;border-radius:8px!important;
+}
+.st-key-fm_sidebar_access [data-testid="stExpander"] summary{
+  min-height:40px;box-sizing:border-box;background:#424242!important;
+  color:#f0f0f0!important;padding-inline:9px!important;
+}
+.st-key-fm_sidebar_access [data-testid="stExpander"] summary p{font-size:13px;color:inherit!important}
+.st-key-fm_sidebar_access [data-testid="stExpander"] summary:hover{background:#4a4a4a!important}
+.st-key-fm_sidebar_access [data-testid="stExpander"] summary:focus-visible{
+  outline:2px solid var(--inv-accent);outline-offset:-2px;
+}
+.st-key-fm_sidebar_access [data-testid="stExpanderDetails"]{padding-inline:9px!important}
