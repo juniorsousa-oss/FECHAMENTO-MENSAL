@@ -49,9 +49,9 @@ ITEM_COLUMNS = (
     ("Qtd. a validar", "Qtd. a validar", 13, QUANTITY),
     ("Conclusão", "Conclusão", 64, "@"),
 )
-ACTIONS = ("Falta baixar", "Baixa a maior", "Validar antes", "Separar/conferir")
+ACTIONS = ("Falta baixar", "Baixa a maior", "Validar antes", "Revisar fluxo", "Separar/conferir")
 TONE = {"Falta baixar": "warning", "Baixa a maior": "danger", "Validar antes": "info",
-        "Separar/conferir": "body"}
+        "Revisar fluxo": "info", "Separar/conferir": "body"}
 EPS = 0.000001
 OP_BANDS = (("Identificação da OP", 4), ("Situação dos materiais", 4), ("Valores de baixa", 2))
 ITEM_BANDS = (("Identificação do material", 3), ("Tratativa", 3),
@@ -220,6 +220,9 @@ def _item_rows(source, *, has_ops, stale_ops=False):
                 if _item_rows(source, has_ops=has_ops) else [])
     if not _as_text(source.get("Código")):
         return [line("Validar antes", "Material sem código. Não lançar.", known_lots, review=checked)]
+    stage_review = _as_text(source.get("Baixa sem etapa"))
+    if stage_review:
+        return [line("Revisar fluxo", stage_review, known_lots)]
     review = _as_text(source.get("Revisão de reporte"))
     if review:
         return [line("Validar antes", review, known_lots,
@@ -313,7 +316,7 @@ def export_workbook(view, details, *, card_status=None, material_conclusion=None
         for material in materials:
             classified = _item_rows(material, has_ops=has_ops, stale_ops=op["OP"] in stale_orders)
             for action in {line["Ação"] for line in classified}:
-                counts[action] += 1
+                counts["Separar/conferir" if action == "Revisar fluxo" else action] += 1
             if op["OP"] not in stale_orders:
                 for line in classified:
                     item_lists[line["Ação"]].append(line)

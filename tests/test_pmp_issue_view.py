@@ -709,3 +709,37 @@ class BrowserOpsUpdateRegression(unittest.TestCase):
         book = load_workbook(BytesIO(export_workbook(summary[summary.OP.eq(op)], details)))
         self.assertIn((code, "Baixa a maior", "064123", 1),
                       {(r[1], r[3], r[4], r[7]) for r in list(book["Materiais"].values)[4:]})
+
+    def test_registered_issue_without_separation_or_check_is_process_only(self):
+        from decimal import Decimal as D
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from pmp_issue_view import calculate, card_statuses, filter_orders, order_issue_table
+        from ops_conferencia_export import export_workbook
+
+        op, a, b = "12345678001", "00000011", "00000022"
+        ctx = dict(cliente="Teste", descricao="Conjunto", faturamento="NI", carregamento="NI", patio="0")
+        general = [
+            dict(op=op, codigo=sku, lote="01", necessaria=D(3), atendida=D(separated),
+                 conferencia="", reporte="")
+            for sku, separated in [(a, 0), (b, 3)]
+        ]
+        amounts = {(op,a):D(2),(op,b):D(3)}
+        lots = {(op,a):{"01":D(2)},(op,b):{"01":D(3)}}
+        summary, details = calculate({op:ctx}, set(), general, amounts, {op}, lots)
+        row = summary.iloc[0]
+        self.assertEqual(row["Baixas sem etapa"], 2)
+        self.assertEqual(row["Validações de reporte"], 0)
+        self.assertEqual(row["Pend. baixa"], 0)
+        self.assertEqual(row["Baixas a maior"], 0)
+        self.assertEqual(card_statuses(row), [("warning", "Baixa sem separação/conferência: 2")])
+        self.assertEqual(filter_orders(summary,"","Baixa sem separação/conferência").OP.tolist(), [op])
+        self.assertTrue(filter_orders(summary,"","Validar reporte/baixa").empty)
+        table = order_issue_table(details, True).set_index("Código")
+        self.assertIn("sem separação e conferência", table.loc[a,"Conclusão"])
+        self.assertIn("sem conferência", table.loc[b,"Conclusão"])
+        out = load_workbook(BytesIO(export_workbook(summary,details)), read_only=True)
+        materials = list(out["Materiais"].values)[4:]
+        self.assertEqual({r[3] for r in materials}, {"Revisar fluxo"})
+        self.assertTrue(all(r[6:9] == (None,None,None) for r in materials))
+        out.close()

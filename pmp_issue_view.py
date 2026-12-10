@@ -23,7 +23,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 11
+VIEW_SCHEMA = 12
 
 
 def parse_plan(matrix):
@@ -320,6 +320,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
         alerts = set()
         discrepancies = excess_issues = 0
         report_reviews = 0
+        issues_without_check = 0
         has_open_demand = False
         unmatched_issues = 0
         has_reported = False
@@ -372,8 +373,14 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                         flags.append("Quantidade baixada negativa")
             discrepancy = ""
             report_review = ""
+            issue_without_check = ""
+            if valid and op in ops_seen and not has_report and checked <= EPS and qty > EPS:
+                missing = ("separação e conferência" if attended <= EPS else "conferência")
+                issue_without_check = f"Baixa registrada sem {missing} · Conferir o registro no Geral; não baixar novamente."
+                issues_without_check += 1
+                flags.append("Baixa sem separação/conferência")
             possible_gap = None
-            if (valid and not compare_issue and op in erp_reported_ops
+            if (valid and not issue_without_check and not compare_issue and op in erp_reported_ops
                     and abs(checked - qty) > EPS):
                 possible_gap = checked - qty
                 report_reviews += 1
@@ -415,7 +422,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             separation_gap = max(need - attended, ZERO)
             confirmation_gap = max(min(need, attended) - checked, ZERO)
             pending_steps = []
-            if valid and separation_gap > EPS:
+            if valid and not issue_without_check and separation_gap > EPS:
                 pending_steps.append(f"Separar {_format_quantity(separation_gap)}")
                 price = prices.get(r["codigo"])
                 if price is not None:
@@ -423,7 +430,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                     # nem a quantidade que falta conferir ou baixar.
                     subtotal = separation_gap * Decimal(str(price))
                     separation_estimate = (separation_estimate or ZERO) + subtotal
-            if valid and confirmation_gap > EPS:
+            if valid and not issue_without_check and confirmation_gap > EPS:
                 pending_steps.append(f"Conferir {_format_quantity(confirmation_gap)}")
             has_open_demand |= bool(pending_steps)
             alerts.update(flags)
@@ -437,6 +444,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
                 "Diferença": float(difference) if compare_issue else None,
                 "Inconsistência": discrepancy,
                 "Revisão de reporte": report_review,
+                "Baixa sem etapa": issue_without_check,
                 "Quantidade a validar": float(abs(possible_gap)) if possible_gap is not None else None,
                 "Pendente baixa": float(max(difference, ZERO)) if compare_issue else None,
                 "Lotes Geral": ", ".join(sorted(r["lotes"])),
@@ -482,6 +490,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Inconsistências": discrepancies,
             "Baixas a maior": excess_issues,
             "Validações de reporte": report_reviews,
+            "Baixas sem etapa": issues_without_check,
             "Materiais sem referência no Geral": unmatched_issues,
             "Demanda em aberto": has_open_demand,
             "Sem referência Geral": not bool(total),
@@ -493,7 +502,7 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
     return pd.DataFrame(summary), pd.DataFrame(details, columns=[
         "OP", "Código", "Material", "Necessário", "Atendido", "Conferido (inferido)",
         "Reportado (inferido)", "Baixado", "Diferença", "Inconsistência", "Pendente baixa", "Lotes Geral",
-        "Revisão de reporte", "Quantidade a validar",
+        "Revisão de reporte", "Quantidade a validar", "Baixa sem etapa",
         "Lotes OPS", "Detalhes por lote", "Nota de lote", "Pendência da demanda", "Resultado",
         "Movimentos OPS", "Observação OPS", "Unidade",
     ])
@@ -710,6 +719,7 @@ def order_status_masks(view):
     zero = pd.Series(0, index=view.index)
     unmatched = view.get("Materiais sem referência no Geral", zero).gt(0)
     to_verify = view.get("Validações de reporte", zero).gt(0)
+    without_check = view.get("Baixas sem etapa", zero).gt(0)
     pending = pd.to_numeric(view.get("Pend. baixa", zero), errors="coerce").gt(0)
     open_demand = view["Demanda em aberto"]
     discrepancy = view["Inconsistências"].gt(0)
@@ -717,8 +727,9 @@ def order_status_masks(view):
         "Pendência de baixa": pending & ~view["Sem referência OPS"],
         "Baixa a maior": view.get("Baixas a maior", zero).gt(0),
         "Baixa fora da OP": unmatched,
+        "Baixa sem separação/conferência": without_check,
         "Demanda em aberto": open_demand,
-        "Sem divergência": ~discrepancy & ~to_verify & ~absent & ~unmatched & ~open_demand,
+        "Sem divergência": ~discrepancy & ~to_verify & ~without_check & ~absent & ~unmatched & ~open_demand,
         "Sem referência nas bases": absent,
         "Validar reporte/baixa": to_verify,
     }
@@ -783,6 +794,8 @@ def card_statuses(row):
         badges.append(("danger", f"Baixa a maior: {int(excess)}"))
     if pd.notna(outside) and outside > 0:
         badges.append(("outside", f"Baixa fora da OP: {int(outside)}"))
+    if row.get("Baixas sem etapa", 0):
+        badges.append(("warning", f"Baixa sem separação/conferência: {int(row['Baixas sem etapa'])}"))
     if row.get("Validações de reporte", 0):
         badges.append(("warning", "Validar reporte/baixa"))
     if row.get("Demanda em aberto", False):
@@ -865,6 +878,10 @@ def material_conclusion(issue, has_ops):
         if isinstance(pending, str) and pending:
             result += f" · Pendência apontada no Geral: {pending}"
         return result
+    step = issue.get("Baixa sem etapa")
+    if isinstance(step, str) and step:
+        lots = issue.get("Lotes OPS")
+        return step + (f" · Lote(s) OPS: {lots}" if isinstance(lots, str) and lots else "")
     parts = []
     review = issue.get("Revisão de reporte")
     if isinstance(review, str) and review:
@@ -882,7 +899,8 @@ def order_issue_rows(rows):
     pending = rows.get("Pendência da demanda", pd.Series("", index=rows.index)).fillna("").ne("")
     observation = rows.get("Observação OPS", pd.Series("", index=rows.index)).fillna("").ne("")
     report_review = rows.get("Revisão de reporte", pd.Series("", index=rows.index)).fillna("").ne("")
-    needs_review |= pending | observation | report_review
+    step = rows.get("Baixa sem etapa", pd.Series("", index=rows.index)).fillna("").ne("")
+    needs_review |= pending | observation | report_review | step
     has_code = rows["Código"].astype("string").fillna("").str.strip().ne("")
     return rows.loc[needs_review & has_code]
 
@@ -897,6 +915,7 @@ def issue_count_label(rows):
         ("material a separar", "materiais a separar"),
         ("material a conferir", "materiais a conferir"),
         ("observação", "observações"),
+        ("baixa sem etapa registrada", "baixas sem etapa registrada"),
     )
     counts = [0] * len(groups)
     for issue in order_issue_rows(rows).to_dict("records"):
@@ -906,6 +925,8 @@ def issue_count_label(rows):
         delta = issue["Diferença"]
         if inconsistency == "Baixa sem referência no Geral":
             kind = 2
+        elif issue.get("Baixa sem etapa"):
+            kind = 7
         elif "OP sem referência no OPS" in inconsistency or (isinstance(review, str) and review):
             kind = 3
         elif pd.notna(delta) and delta > float(EPS):
