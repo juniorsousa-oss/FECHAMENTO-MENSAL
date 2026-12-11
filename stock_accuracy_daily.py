@@ -15,7 +15,7 @@ import kardex_adjustments as adjustments
 import kardex_conditions as conditions
 import movement_store
 import movements as mv
-from report_parser import _parse_rows
+from report_parser import _parse_rows, parse_inventory_report
 
 TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -47,11 +47,34 @@ def checked_receipts(raw, normalized, consumed, today: date) -> dict:
         if received.date() != today:
             raise PreviewUnavailable(f"{label}: ainda sem recebimento válido de {today:%d/%m}.")
         token = central.source_token(source)
-        if sync.get("status") != "ATUALIZADO" or sync.get("version_token") != token:
+        status = sync.get("status")
+        # ATENÇÃO is deliberately allowed only for an applied Analítico. The
+        # downloaded version must pass the exact, value-only proof below.
+        allowed = ("ATUALIZADO", "ATENÇÃO") if key == "analitico" else ("ATUALIZADO",)
+        if status not in allowed or sync.get("version_token") != token:
             raise PreviewUnavailable(f"{label}: versão {version} ainda não aplicada no Fechamento.")
         receipts[key] = {"token": token, "version": version, "received": received,
-                         "normalized_sha256": norm.get("content_sha256")}
+                         "normalized_sha256": norm.get("content_sha256"), "sync_status": status,
+                         "sync_rows": sync.get("rows_count"), "sync_warning": sync.get("error_message")}
     return receipts
+
+
+def _check_analitico_warning(frame: pd.DataFrame, receipt: dict):
+    if receipt.get("sync_status") != "ATENÇÃO":
+        return
+    try:
+        parsed = parse_inventory_report(frame, "ANALITICO NORMALIZADO")
+        errors = parsed["errors"]
+    except (ValueError, KeyError, TypeError):
+        raise PreviewUnavailable("O Analítico aplicado tem falha de estrutura ou conteúdo.") from None
+    if (not errors or receipt.get("sync_rows") != parsed["valid_rows"]
+            or receipt.get("sync_warning") != f"{len(errors)} inconsistência(s)"
+            or any(error.get("motivo") != "SEM CUSTO OU VALOR NEGATIVO"
+                   for error in errors)):
+        raise PreviewUnavailable(
+            "Atenção no Analítico: não foi possível comprovar que as inconsistências "
+            "são somente de custo, sem impacto no saldo do S2."
+        )
 
 
 def stock_codes_positive(frame: pd.DataFrame) -> int:
@@ -62,7 +85,10 @@ def stock_codes_positive(frame: pd.DataFrame) -> int:
         raise PreviewUnavailable("Analítico sem o leiaute verificado de código, armazém e saldo.")
     sums = defaultdict(Decimal)
     for row in rows[header + 1:]:
-        if str(row.get("G") or "").strip().upper() != "S2":
+        warehouse = str(row.get("G") or "").strip().upper()
+        if not warehouse and (row.get("A") not in (None, "") or row.get("H") not in (None, "")):
+            raise PreviewUnavailable("Analítico contém linha de estoque sem armazém identificável.")
+        if warehouse != "S2":
             continue
         code = mv.identifier(row.get("A"), 8)
         if not re.fullmatch(r"[0-9]{8}", code):
@@ -124,6 +150,7 @@ def compute(model, config, analyst_frame, receipts, today: date) -> dict:
     candidates = [key for key, candidate in zip(keys, candidate_ix) if candidate]
     if any(not key or counts[key] != 1 for key in candidates):
         raise PreviewUnavailable("Há ajustes sem chave completa ou com correspondência duplicada no Kardex S2.")
+    _check_analitico_warning(analyst_frame, receipts["analitico"])
     total = stock_codes_positive(analyst_frame)
     if not total or len(candidates) > total:
         raise PreviewUnavailable("A base do S2 não é suficiente para calcular a prévia com segurança.")
@@ -148,6 +175,16 @@ def _by_key(rows):
     return {row["source_key"]: row for row in rows or []}
 
 
+def _load_receipts(keys, today):
+    raw = central.api_call("bundle_state", {"source_keys": keys, "derived_keys": []}).get("data") or {}
+    norm = central.api_call("source_normalized_status", {"keys": keys}).get("data") or []
+    # Don't reread a cached application receipt when checking for concurrent changes.
+    consumed = central.api_call(
+        "consumer_sync_status", {"consumer_key": central.CONSUMER_KEY}, timeout=15
+    ).get("data") or []
+    return checked_receipts(_by_key(raw.get("sources")), _by_key(norm), _by_key(consumed), today)
+
+
 @st.cache_data(ttl=45, max_entries=2, show_spinner=False)
 def current(today: date) -> dict:
     """Carrega somente insumos da competência corrente após verificar versões."""
@@ -158,17 +195,18 @@ def current(today: date) -> dict:
     month, keys = today.isoformat()[:7], ["analitico", "kardex_s2"]
     if db.get_month(today):
         raise PreviewUnavailable("A competência corrente já está encerrada.")
-    raw = central.api_call("bundle_state", {"source_keys": keys, "derived_keys": []}).get("data") or {}
-    norm = central.api_call("source_normalized_status", {"keys": keys}).get("data") or []
-    receipts = checked_receipts(_by_key(raw.get("sources")), _by_key(norm),
-                               _by_key(central._consumer_status_rows()), today)
+    receipts = _load_receipts(keys, today)
     pack, meta = central.download_normalized_source("analitico")
     expected = receipts["analitico"]
     if (pack.get("source_key") != "analitico" or meta.get("source_version") != expected["version"]
             or meta.get("content_sha256") != expected["normalized_sha256"]
             or not expected["normalized_sha256"]):
         raise PreviewUnavailable("O Analítico mudou durante a leitura. Atualize a página para tentar novamente.")
-    frame = central.normalized_frame(pack, sheet_contains="saldos em estoque", fallback_last=False)
+    sheets = [sheet["name"] for sheet in pack.get("sheets", []) if isinstance(sheet, dict)
+              and "saldos em estoque" in str(sheet.get("name", "")).casefold()]
+    if len(sheets) != 1:
+        raise PreviewUnavailable("O Analítico não contém uma aba de saldos identificável sem ambiguidade.")
+    frame = central.normalized_frame(pack, sheet_name=sheets[0])
     entries = [e for e in movement_store.list_imports() if _in_month(e, month)]
     if not entries:
         raise PreviewUnavailable("O Kardex S2 da competência ainda não foi aplicado.")
@@ -181,7 +219,10 @@ def current(today: date) -> dict:
     if not records:
         raise PreviewUnavailable("As regras vigentes do Kardex ainda não foram configuradas.")
     config = groups.validated(records[0]["valor"])
-    return compute(model, config, frame, receipts, today)
+    result = compute(model, config, frame, receipts, today)
+    if _load_receipts(keys, today) != receipts:
+        raise PreviewUnavailable("As fontes mudaram durante a conferência. Aguarde a nova prévia.")
+    return result
 
 
 def render(today: date):
@@ -198,6 +239,8 @@ def render(today: date):
     a.metric("ACURÁCIA PARCIAL", f"{result['valor']:.2f}%".replace(".", ","))
     b.metric("CÓDIGOS COM SALDO POSITIVO", f"{result['codigos_saldo_positivo']:,}".replace(",", "."))
     c.metric("AJUSTES DO KARDEX", f"{result['movimentos_ajuste']:,}".replace(",", "."))
+    if result["analitico"]["sync_status"] == "ATENÇÃO":
+        st.caption("O Analítico tem apontamentos apenas de custo; a prévia usa os saldos validados.")
     st.caption(
         f"Kardex S2 v{result['kardex']['version']}: {result['inicio']:%d/%m} a {result['corte']:%d/%m/%Y}. "
         f"Analítico v{result['analitico']['version']} recebido em {result['analitico']['received']:%d/%m às %Hh%M}. "
