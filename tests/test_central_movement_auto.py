@@ -180,3 +180,43 @@ class TestAutomaticMovementRefresh(TestCase):
                 a._sync_ops(_state()["ops"], TODAY, lambda: [], lambda: False)
             self.assertFalse(save.called)
             self.assertFalse(mark.called)
+
+
+    def test_identical_kardex_rows_refresh_audited_token_before_receipt(self):
+        parts = _ka_parts()
+        current_parts = {key: a._current_subset(part, TODAY) for key, part in parts.items()}
+        archive = a.history.merge_central_kardex(
+            current_parts, {key: "version-anterior" for key in KEYS}, current_month="2026-12",
+        )
+        current = archive["rows"]
+        state = _state()
+        event_order = []
+        with patch.object(a.feeds, "parse_current_source", side_effect=lambda k, _: parts[k]), \
+             patch.object(a, "_active_kardex", return_value=current), \
+             patch.object(a.store, "list_imports", return_value=[]), \
+             patch.object(a.store, "save_import", side_effect=lambda *args: event_order.append("history")) as persist, \
+             patch.object(a.feeds, "verify_current"), \
+             patch.object(a.feeds, "mark_applied", side_effect=lambda *args: event_order.append("receipt")):
+            self.assertIn("0 movimentos novos", a._sync_kardex(state, TODAY, lambda: ["2026-11"], allow))
+            saved_batch = persist.call_args.args[0]
+            self.assertEqual(saved_batch["rows"], current)
+            self.assertNotEqual(saved_batch["meta"]["import_id"], archive["meta"]["import_id"])
+            self.assertEqual(saved_batch["meta"]["escopos"], archive["meta"]["escopos"])
+            self.assertEqual(
+                {k: v["token"] for k, v in saved_batch["meta"]["fontes_central"].items()},
+                {k: state[k]["token"] for k in KEYS},
+            )
+            self.assertEqual(event_order, ["history", "receipt", "receipt", "receipt"])
+
+    def test_no_new_receipt_if_kardex_token_history_cannot_be_saved(self):
+        parts = _ka_parts()
+        same = [r for part in parts.values() for r in part["rows"] if r["data"].startswith("2026-12")]
+        with patch.object(a.feeds, "parse_current_source", side_effect=lambda k, _: parts[k]), \
+             patch.object(a, "_active_kardex", return_value=same), \
+             patch.object(a.store, "list_imports", return_value=[]), \
+             patch.object(a.store, "save_import", side_effect=RuntimeError("não persistido")), \
+             patch.object(a.feeds, "verify_current"), \
+             patch.object(a.feeds, "mark_applied") as mark:
+            with self.assertRaises(RuntimeError):
+                a._sync_kardex(_state(), TODAY, lambda: [], allow)
+            self.assertFalse(mark.called)
