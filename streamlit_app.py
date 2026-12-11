@@ -3017,7 +3017,8 @@ api_summary = api_sources_summary(
     api_sources_error,
 )
 
-from period_access import access_level, business_today, public_month_rows, render_access
+from period_access import access_level, business_today, is_admin, public_month_rows, render_access
+from central_movement_auto import pending_admin_refresh, refresh_open_movements, request_admin_refresh
 
 fm_admin = access_level(st.session_state)
 live_competencia = month_start(business_today())
@@ -3074,6 +3075,7 @@ def _refresh_fm_data() -> None:
     st.session_state.pop("_fm_analitico_synced", None)
     st.session_state.pop("_fm_cadastros_synced", None)
     st.session_state.pop("fm_reports_ready", None)
+    request_admin_refresh(st.session_state)
     # Recarrega o KARDEX apenas quando solicitado, evitando invalidar modelos
     # de grandes históricos durante a navegação normal.
     for name, callback in (
@@ -3328,6 +3330,19 @@ if _needs_inventory_core:
 _FM_CORE_READY = perf_counter()
 
 with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
+    if pending_admin_refresh(st.session_state):
+        with st.spinner("Conferindo movimentos da competência corrente..."):
+            _movement_refresh = refresh_open_movements(
+                business_today(),
+                lambda: official_closing_keys(db.list_inventory_imports(), db.list_manual_closing_records()),
+                can_write=lambda: is_admin(st.session_state),
+            )
+        # O login pode expirar durante a leitura dos relatórios.
+        if is_admin(st.session_state):
+            for _message in _movement_refresh["success"]:
+                st.success(_message)
+            for _message in _movement_refresh["warning"]:
+                st.warning(_message)
     if page == "Dashboard":
         dashboard_closing_month = previous_month(live_competencia)
         try:
