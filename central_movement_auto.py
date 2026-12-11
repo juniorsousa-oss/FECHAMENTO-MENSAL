@@ -130,8 +130,11 @@ def _sync_kardex(state, today, read_closed_months, can_write):
         raise ReviewRequired("O histórico Kardex mudou durante a conferência. Atualize de novo.")
     _assert_open(today, read_closed_months)
     _assert_authorized(can_write)
-    if changes:
-        store.save_import(batch, entries)
+    # A acurácia verifica o token vigente no histórico Kardex, não só o
+    # recibo da Central. Uma versão nova com as mesmas linhas também precisa
+    # registrar suas fontes; o ID do lote inclui os tokens e o armazenamento
+    # não duplica o mesmo escopo se ele já estiver vigente.
+    store.save_import(batch, entries)
     for key in keys:
         _assert_authorized(can_write)
         feeds.mark_applied(key, state[key], len(parts[key]["rows"]))
