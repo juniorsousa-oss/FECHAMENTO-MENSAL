@@ -75,3 +75,27 @@ class DailyAccuracyTests(TestCase):
             daily.compute(model(*motions, token="ANTERIOR"), cfg, stock, receipts, TODAY)
         with self.assertRaisesRegex(daily.PreviewUnavailable, "regras vigentes"):
             daily.compute(model(*motions), {}, stock, receipts, TODAY)
+
+    def test_analitico_attention_only_proved_for_cost(self):
+        f = pd.DataFrame([
+            ["CODIGO", "TP", "", "", "", "", "ARMZ", "SALDO EM ESTOQUE", "", "", "VALOR EM ESTOQUE"],
+            [101158, "MP", "", "", "", "", "S2", 275, "", "", 0],
+            [3000124, "MP", "", "", "", "", "S2", 6, "", "", 0],
+            [50302463, "MP", "", "", "", "", "E2", 4, "", "", 0],
+            [101, "MP", "", "", "", "", "S2", 1, "", "", 100],
+        ])
+        raw, norm, sync = valid_sources()
+        sync["analitico"].update(status="ATENÇÃO", rows_count=1, error_message="3 inconsistência(s)")
+        receipts = daily.checked_receipts(raw, norm, sync, TODAY)
+        daily._check_analitico_warning(f, receipts["analitico"])
+        self.assertEqual(daily.stock_codes_positive(f), 3)
+        for column, value in [(7, "inválido"), (6, ""), (7, -2), (10, "inválido")]:
+            invalid = f.copy()
+            invalid.iloc[1, column] = value
+            with self.assertRaisesRegex(daily.PreviewUnavailable, "somente de custo"):
+                daily._check_analitico_warning(invalid, receipts["analitico"])
+        with self.assertRaisesRegex(daily.PreviewUnavailable, "somente de custo"):
+            daily._check_analitico_warning(f, {**receipts["analitico"], "sync_warning": "2 inconsistência(s)"})
+        sync["kardex_s2"]["status"] = "ATENÇÃO"
+        with self.assertRaisesRegex(daily.PreviewUnavailable, "não aplicada"):
+            daily.checked_receipts(raw, norm, sync, TODAY)
