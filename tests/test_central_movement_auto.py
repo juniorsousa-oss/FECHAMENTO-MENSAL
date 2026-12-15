@@ -63,36 +63,46 @@ class TestAutomaticMovementRefresh(TestCase):
         with self.assertRaisesRegex(ValueError, "identidade repetida"):
             a._prove_additive([r1, r1], [r1], a._kardex_key)
 
-    def test_kardex_has_single_persisted_cohort_and_no_closed_history_scope(self):
-        parts = _ka_parts()
-        current = [_row("2026-12-01", w) for w in ("S2", "EP", "E2")]
-        with patch.object(a.feeds, "parse_current_source", side_effect=lambda k, _: parts[k]), \
-             patch.object(a, "_active_kardex", return_value=current), \
+    def test_kardex_replaces_retroactive_changes_and_estornos_only_inside_scope(self):
+        old = a.history.prepare_import(_parsed([
+            _row("2026-12-01", "S2", "estornado"),
+            _row("2026-12-03", "S2", "corrigido", "1"),
+            _row("2026-12-11", "S2", "fora_recorte"),
+            _row("2026-12-03", "EP"),
+            _row("2026-11-29", "S2", "novembro"),
+        ]), "2026-11-01", "2026-12-11")
+        fresh = _parsed([_row("2026-12-03", "S2", "corrigido", "2"),
+                         _row("2026-12-05", "S2", "novo")])
+        fresh["meta"].update(periodo_inicio="2026-12-01", periodo_fim="2026-12-07", periodo_informado=True)
+        key = "kardex_s2"
+        with patch.object(a.feeds, "parse_current_source", return_value=fresh), \
              patch.object(a.store, "list_imports", return_value=[]), \
              patch.object(a.store, "save_import") as save, \
              patch.object(a.feeds, "verify_current") as verify, \
              patch.object(a.feeds, "mark_applied") as mark:
-            result = a._sync_kardex(_state(), TODAY, lambda: ["2026-11-01"], allow)
-            self.assertIn("3 movimentos novos", result)
-            self.assertEqual(save.call_count, 1)
-            self.assertEqual(mark.call_count, 3)
-            self.assertEqual(verify.call_count, 3)
-            batch = save.call_args.args[0]
-            self.assertEqual({r["data"][:7] for r in batch["rows"]}, {"2026-12"})
-            self.assertEqual({s["armazem"] for s in batch["meta"]["escopos"]}, {"S2", "EP", "E2"})
+            self.assertIn("2 movimentos vigentes", a._sync_kardex(key, _state()[key], TODAY,
+                                                               lambda: ["2026-11"], allow))
+            new = save.call_args.args[0]
+            active = [r for pack in a.history.resolve([old, new])["imports"] for r in pack["rows"]]
+            self.assertEqual({(r["armazem"], r["codigo"], r["qtd_entrada"]) for r in active},
+                             {("S2", "corrigido", "2"), ("S2", "novo", "1"),
+                              ("S2", "fora_recorte", "1"), ("EP", "00000001", "1"),
+                              ("S2", "novembro", "1")})
+            self.assertEqual({s["armazem"] for s in new["meta"]["escopos"]}, {"S2"})
+            self.assertEqual(new["meta"]["escopos"][0]["periodo_fim"], "2026-12-07")
+            self.assertEqual(mark.call_count, 1)
+            self.assertEqual(verify.call_count, 2)
 
-    def test_kardex_omission_in_one_warehouse_protects_all_three(self):
-        parts = _ka_parts()
-        current = [_row("2026-12-09", "E2", "99999999")]
-        with patch.object(a.feeds, "parse_current_source", side_effect=lambda k, _: parts[k]), \
-             patch.object(a, "_active_kardex", return_value=current), \
-             patch.object(a.store, "list_imports", return_value=[]), \
-             patch.object(a.store, "save_import") as save, \
-             patch.object(a.feeds, "mark_applied") as mark:
-            with self.assertRaisesRegex(ValueError, "E2.*ausentes"):
-                a._sync_kardex(_state(), TODAY, lambda: [], allow)
-            self.assertFalse(save.called)
-            self.assertFalse(mark.called)
+    def test_one_missing_or_invalid_warehouse_does_not_stop_the_others(self):
+        state = _state(applied=["ops"])
+        state["kardex_ep"]["current"] = False
+        with patch.object(a.feeds, "feed_state", side_effect=None, wraps=a.feeds.feed_state) as feed:
+            feed.return_value = state
+            with patch.object(a, "_sync_kardex", side_effect=[ValueError("layout"), "E2 confirmado"]) as sync:
+                result = a.refresh_open_movements(TODAY, lambda: [], can_write=allow)
+        self.assertEqual([c.args[0] for c in sync.call_args_list], ["kardex_s2", "kardex_e2"])
+        self.assertEqual(result["success"], ["E2 confirmado"])
+        self.assertEqual(len(result["warning"]), 2)
 
     def test_mixed_ops_ignores_closed_and_retroactive_changes(self):
         old_closed, tail = _oprow("2026-11-29"), _oprow("2026-12-10")
@@ -182,41 +192,45 @@ class TestAutomaticMovementRefresh(TestCase):
             self.assertFalse(mark.called)
 
 
-    def test_identical_kardex_rows_refresh_audited_token_before_receipt(self):
-        parts = _ka_parts()
-        current_parts = {key: a._current_subset(part, TODAY) for key, part in parts.items()}
-        archive = a.history.merge_central_kardex(
-            current_parts, {key: "version-anterior" for key in KEYS}, current_month="2026-12",
-        )
-        current = archive["rows"]
-        state = _state()
+    def test_identical_content_new_token_saved_before_receipt(self):
+        key = "kardex_s2"
+        part = _ka_parts()[key]
         event_order = []
-        with patch.object(a.feeds, "parse_current_source", side_effect=lambda k, _: parts[k]), \
-             patch.object(a, "_active_kardex", return_value=current), \
+        with patch.object(a.feeds, "parse_current_source", return_value=part), \
              patch.object(a.store, "list_imports", return_value=[]), \
              patch.object(a.store, "save_import", side_effect=lambda *args: event_order.append("history")) as persist, \
              patch.object(a.feeds, "verify_current"), \
              patch.object(a.feeds, "mark_applied", side_effect=lambda *args: event_order.append("receipt")):
-            self.assertIn("0 movimentos novos", a._sync_kardex(state, TODAY, lambda: ["2026-11"], allow))
-            saved_batch = persist.call_args.args[0]
-            self.assertEqual(saved_batch["rows"], current)
-            self.assertNotEqual(saved_batch["meta"]["import_id"], archive["meta"]["import_id"])
-            self.assertEqual(saved_batch["meta"]["escopos"], archive["meta"]["escopos"])
-            self.assertEqual(
-                {k: v["token"] for k, v in saved_batch["meta"]["fontes_central"].items()},
-                {k: state[k]["token"] for k in KEYS},
-            )
-            self.assertEqual(event_order, ["history", "receipt", "receipt", "receipt"])
+            a._sync_kardex(key, _state()[key], TODAY, lambda: ["2026-11"], allow)
+        self.assertEqual(event_order, ["history", "receipt"])
+        self.assertEqual(persist.call_args.args[0]["meta"]["fontes_central"][key]["token"], "t" + key)
 
-    def test_no_new_receipt_if_kardex_token_history_cannot_be_saved(self):
-        parts = _ka_parts()
-        same = [r for part in parts.values() for r in part["rows"] if r["data"].startswith("2026-12")]
-        with patch.object(a.feeds, "parse_current_source", side_effect=lambda k, _: parts[k]), \
-             patch.object(a, "_active_kardex", return_value=same), \
+    def test_no_receipt_if_kardex_history_cannot_be_saved(self):
+        key = "kardex_s2"
+        with patch.object(a.feeds, "parse_current_source", return_value=_ka_parts()[key]), \
              patch.object(a.store, "list_imports", return_value=[]), \
              patch.object(a.store, "save_import", side_effect=RuntimeError("não persistido")), \
              patch.object(a.feeds, "verify_current"), \
              patch.object(a.feeds, "mark_applied") as mark:
-            with self.assertRaises(RuntimeError):
-                a._sync_kardex(_state(), TODAY, lambda: [], allow)
+            with self.assertRaisesRegex(RuntimeError, "não persistido"):
+                a._sync_kardex(key, _state()[key], TODAY, lambda: [], allow)
             self.assertFalse(mark.called)
+
+    def test_closed_or_wrong_warehouse_cannot_be_persisted(self):
+        key = "kardex_s2"
+        with patch.object(a.feeds, "parse_current_source", return_value=_ka_parts()["kardex_ep"]), \
+             patch.object(a.store, "save_import") as save:
+            with self.assertRaisesRegex(ValueError, "encerrada"):
+                a._sync_kardex(key, _state()[key], TODAY, lambda: ["2026-12"], allow)
+            with self.assertRaisesRegex(ValueError, "Armazém incompatível"):
+                a._sync_kardex(key, _state()[key], TODAY, lambda: [], allow)
+        self.assertFalse(save.called)
+
+    def test_automatic_check_is_only_admin_and_throttled(self):
+        from period_access import ADMIN_KEY
+        self.assertFalse(a.admin_kardex_due({}))
+        session = {ADMIN_KEY: ("adm", float("inf"))}
+        with patch.object(a, "monotonic", side_effect=[200, 379, 380]):
+            self.assertTrue(a.admin_kardex_due(session))
+            self.assertFalse(a.admin_kardex_due(session))
+            self.assertTrue(a.admin_kardex_due(session))

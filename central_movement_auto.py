@@ -1,10 +1,11 @@
-"""Automatic, non-destructive refresh of the current open movement competence."""
+"""Scoped revisions for Kardex and additive refresh for OPS in the open month."""
 from __future__ import annotations
 
 from collections import Counter
 from datetime import date
 from decimal import Decimal
 from threading import Lock
+from time import monotonic
 
 import central_movement_feeds as feeds
 from period_access import business_today, is_admin
@@ -15,6 +16,18 @@ import ops_lot_source as ops
 
 _LOCK = Lock()
 _REFRESH_KEY = "_fm_refresh_movement_sources"
+_KARDEX_CHECK_KEY = "_fm_last_admin_kardex_check"
+
+
+def admin_kardex_due(session):
+    """Check on admin use, without reruns or touching anonymous sessions."""
+    if not is_admin(session):
+        return False
+    now = monotonic()
+    if now - session.get(_KARDEX_CHECK_KEY, float("-inf")) < 180:
+        return False
+    session[_KARDEX_CHECK_KEY] = now
+    return True
 
 
 class ReviewRequired(ValueError):
@@ -106,39 +119,36 @@ def _active_kardex(entries, month):
             if row["data"][:7] == month and row["armazem"] in {"S2", "EP", "E2"}]
 
 
-def _sync_kardex(state, today, read_closed_months, can_write):
-    keys = feeds.KARDEX_KEYS
+def _sync_kardex(key, entry, today, read_closed_months, can_write):
     month = _assert_open(today, read_closed_months)
-    tokens = {k: state[k]["token"] for k in keys}
-    parts = {k: _current_subset(feeds.parse_current_source(k, tokens[k]), today) for k in keys}
-    batch = history.merge_central_kardex(parts, tokens, current_month=month)
+    token = entry["token"]
+    raw = feeds.parse_current_source(key, token)
+    part = _current_subset(raw, today)
+    # Keep explicitly declared empty days in scope. For reports without declared
+    # bounds, do not claim dates outside the visible movements.
+    if raw["meta"].get("periodo_informado"):
+        begin = max(today.replace(day=1), date.fromisoformat(raw["meta"]["periodo_inicio"]))
+        finish = min(today, date.fromisoformat(raw["meta"]["periodo_fim"]))
+        if any(not begin.isoformat() <= row["data"] <= finish.isoformat() for row in part["rows"]):
+            raise ReviewRequired("Há movimentos fora do período declarado.")
+        part["meta"].update(periodo_inicio=begin.isoformat(), periodo_fim=finish.isoformat(),
+                            periodo_informado=True)
+    batch = history.merge_central_kardex({key: part}, {key: token}, current_month=month,
+                                        allow_partial=True)
     entries = store.list_imports()
-    current = _active_kardex(entries, month)
-    changes = 0
-    for key in keys:
-        warehouse = key.removeprefix("kardex_").upper()
-        part = parts[key]
-        old = _overlap([row for row in current if row["armazem"] == warehouse],
-                       part["meta"]["periodo_inicio"], part["meta"]["periodo_fim"])
-        try:
-            changes += _prove_additive(part["rows"], old, _kardex_key)
-        except ReviewRequired as exc:
-            raise ReviewRequired(f"{warehouse}: {exc}") from exc
-    for key in keys:
-        feeds.verify_current(key, tokens[key])
+    feeds.verify_current(key, token)
     if entries != store.list_imports():
         raise ReviewRequired("O histórico Kardex mudou durante a conferência. Atualize de novo.")
     _assert_open(today, read_closed_months)
     _assert_authorized(can_write)
-    # A acurácia verifica o token vigente no histórico Kardex, não só o
-    # recibo da Central. Uma versão nova com as mesmas linhas também precisa
-    # registrar suas fontes; o ID do lote inclui os tokens e o armazenamento
-    # não duplica o mesmo escopo se ele já estiver vigente.
     store.save_import(batch, entries)
-    for key in keys:
-        _assert_authorized(can_write)
-        feeds.mark_applied(key, state[key], len(parts[key]["rows"]))
-    return f"Kardex S2, EP e E2 · {month} · {changes:,} movimentos novos.".replace(",", ".")
+    feeds.verify_current(key, token)
+    _assert_authorized(can_write)
+    feeds.mark_applied(key, entry, len(part["rows"]))
+    scope = batch["meta"]["escopos"][0]
+    return (f"Kardex {scope['armazem']} · {scope['periodo_inicio']} a "
+            f"{scope['periodo_fim']} · {len(part['rows']):,} movimentos vigentes."
+            .replace(",", "."))
 
 
 def _sync_ops(entry, today, read_closed_months, can_write):
@@ -163,8 +173,8 @@ def _sync_ops(entry, today, read_closed_months, can_write):
     return f"OPS por lote · {month} · {changes:,} movimentos novos.".replace(",", ".")
 
 
-def refresh_open_movements(today, read_closed_months, *, can_write):
-    """Admin/worker only; each source family succeeds independently."""
+def refresh_open_movements(today, read_closed_months, *, can_write, kardex_only=False):
+    """Admin only; an unavailable or malformed source cannot block other warehouses."""
     if not can_write():
         return {"warning": [], "success": []}
     if not _LOCK.acquire(blocking=False):
@@ -173,27 +183,29 @@ def refresh_open_movements(today, read_closed_months, *, can_write):
     try:
         feeds.feed_state.clear()
         state = feeds.feed_state()
-        families = (
-            (feeds.KARDEX_KEYS, "Kardex", lambda: _sync_kardex(state, today, read_closed_months, can_write)),
-            (("ops",), "OPS por lote", lambda: _sync_ops(state["ops"], today, read_closed_months, can_write)),
-        )
-        for keys, label, sync in families:
-            entries = [state.get(k) or {} for k in keys]
-            if all(e.get("applied") for e in entries):
+        sources = list(feeds.KARDEX_KEYS)
+        if not kardex_only:
+            sources.append("ops")
+        for key in sources:
+            entry = state.get(key) or {}
+            label = "OPS por lote" if key == "ops" else feeds.LABELS[key]
+            if entry.get("applied"):
                 continue
-            if not all(e.get("current") for e in entries):
-                result["warning"].append(f"{label}: aguardando as fontes normalizadas da Central.")
+            if not entry.get("current"):
+                result["warning"].append(f"{label}: aguardando normalização na Central.")
                 continue
             try:
-                result["success"].append(sync())
+                if key == "ops":
+                    message = _sync_ops(entry, today, read_closed_months, can_write)
+                else:
+                    message = _sync_kardex(key, entry, today, read_closed_months, can_write)
+                result["success"].append(message)
             except ReviewRequired as exc:
                 result["warning"].append(f"{label}: integração automática não confirmada. {exc}")
             except Exception:
-                # The API may include storage URLs, SQL detail or report data.
                 result["warning"].append(f"{label}: não foi possível validar ou confirmar a gravação.")
     except Exception:
         result["warning"].append("Central: não foi possível conferir os movimentos.")
     finally:
         _LOCK.release()
     return result
-
