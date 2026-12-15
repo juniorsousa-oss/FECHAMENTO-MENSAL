@@ -167,15 +167,19 @@ def resolve(imports: list[dict]) -> dict:
 
 
 def merge_central_kardex(parts: dict, tokens: dict, *, current_month: str,
-                         closed_months=()) -> dict:
+                         closed_months=(), allow_partial=False) -> dict:
     """Um único histórico Kardex, com cobertura e origem independentes por armazém."""
     warehouses = {"kardex_s2": "S2", "kardex_ep": "EP", "kardex_e2": "E2"}
-    if set(parts) != set(warehouses) or set(tokens) != set(warehouses):
+    selected = set(parts)
+    if (not selected or selected != set(tokens) or not selected <= set(warehouses)
+            or (not allow_partial and selected != set(warehouses))):
         raise ValueError("A base única requer Kardex S2, EP e E2. OPS é uma fonte separada.")
     if current_month in {str(m)[:7] for m in closed_months}:
         raise ValueError("A competência já está encerrada.")
     sources, rows, scopes = {}, [], []
     for key, warehouse in warehouses.items():
+        if key not in selected:
+            continue
         item = parts[key]
         meta = item["meta"]
         if not tokens[key] or not meta.get("sha256") or not item["rows"]:

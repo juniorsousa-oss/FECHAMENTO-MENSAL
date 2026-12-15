@@ -3018,7 +3018,7 @@ api_summary = api_sources_summary(
 )
 
 from period_access import access_level, business_today, is_admin, public_month_rows, render_access
-from central_movement_auto import pending_admin_refresh, refresh_open_movements, request_admin_refresh
+from central_movement_auto import admin_kardex_due, pending_admin_refresh, refresh_open_movements, request_admin_refresh
 
 fm_admin = access_level(st.session_state)
 live_competencia = month_start(business_today())
@@ -3330,13 +3330,22 @@ if _needs_inventory_core:
 _FM_CORE_READY = perf_counter()
 
 with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
-    if pending_admin_refresh(st.session_state):
+    _manual_movement_refresh = pending_admin_refresh(st.session_state)
+    _automatic_kardex_check = admin_kardex_due(st.session_state)
+    if _manual_movement_refresh or _automatic_kardex_check:
         with st.spinner("Conferindo movimentos da competência corrente..."):
             _movement_refresh = refresh_open_movements(
                 business_today(),
                 lambda: official_closing_keys(db.list_inventory_imports(), db.list_manual_closing_records()),
                 can_write=lambda: is_admin(st.session_state),
+                kardex_only=not _manual_movement_refresh,
             )
+        if any(message.startswith("Kardex ") for message in _movement_refresh["success"]):
+            for _module in ("movement_analysis_ui", "issue_check_ui"):
+                _loaded_module = sys.modules.get(_module)
+                if _loaded_module is not None:
+                    _loaded_module._reload()
+            _cached_preview_summaries.clear()
         # O login pode expirar durante a leitura dos relatórios.
         if is_admin(st.session_state):
             for _message in _movement_refresh["success"]:

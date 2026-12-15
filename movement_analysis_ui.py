@@ -272,6 +272,7 @@ def _render_central_kardex(current_month, read_closed_months):
     state = central_feeds.state_or_empty()
     keys = central_feeds.KARDEX_KEYS
     st.markdown("##### KARDEX CONSOLIDADO DA CENTRAL")
+    st.caption("A carga mais recente substitui os movimentos do mesmo armazém e período aberto. Meses fechados permanecem intactos.")
     for key in keys:
         st.caption(central_feeds.describe(key, state.get(key, {})))
     ready = all(state.get(k, {}).get("current") for k in keys)
