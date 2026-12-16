@@ -20,7 +20,7 @@ _KARDEX_CHECK_KEY = "_fm_last_admin_kardex_check"
 
 
 def admin_kardex_due(session):
-    """Check on admin use, without reruns or touching anonymous sessions."""
+    """Check movement sources on admin use, without touching public sessions."""
     if not is_admin(session):
         return False
     now = monotonic()
@@ -151,26 +151,95 @@ def _sync_kardex(key, entry, today, read_closed_months, can_write):
             .replace(",", "."))
 
 
-def _sync_ops(entry, today, read_closed_months, can_write):
+def load_open_ops(entry, today, read_closed_months):
+    """Read the official source but keep its current-month rows only."""
+    _assert_open(today, read_closed_months)
+    return _current_subset(feeds.load_parsed("ops", entry["token"]), today)
+
+
+def plan_open_ops(parsed, current, today, read_closed_months):
     month = _assert_open(today, read_closed_months)
-    parsed = _current_subset(feeds.parse_current_source("ops", entry["token"]), today)
-    current = ops.load()
-    # Always use the historical planner to validate row uniqueness, rules
-    # version and boundary protection even when the payload is identical.
+    if any(row["data"][:7] != month or row["data"] > today.isoformat()
+           for row in parsed["rows"]):
+        raise ReviewRequired("A revisão OPS aceita somente movimentos do mês aberto até hoje.")
     plan = ops.plan_period_replace(parsed, current)
+    impact = plan["impact"]
+    previous = _overlap(current.get("rows") or [], impact["periodo_inicio"], impact["periodo_fim"])
+    fresh, old = Counter(map(_ops_key, parsed["rows"])), Counter(map(_ops_key, previous))
+    differences = [
+        {**row, "situacao": label}
+        for label, rows, delta in (("Vigente ausente ou alterado", previous, old - fresh),
+                                   ("Recebido novo ou alterado", parsed["rows"], fresh - old))
+        for row in rows if delta[_ops_key(row)]
+    ]
+    impact["ops_incluidos_ou_alterados"] = sum((fresh - old).values())
+    impact["ops_ausentes_ou_alterados"] = sum((old - fresh).values())
+    plan["differences"] = differences
+    return plan
+
+
+def assert_ops_periods_open(parsed, current, replace_mode, read_closed_months):
+    """The manual fallback must not replace any closed-month movement either."""
+    closed = {str(key)[:7] for key in read_closed_months()}
+    fresh = parsed["rows"]
     start, end = parsed["meta"]["periodo_inicio"], parsed["meta"]["periodo_fim"]
-    previous = _overlap(current.get("rows") or [], start, end)
-    changes = _prove_additive(parsed["rows"], previous, _ops_key)
+    selected = {row["op"] for row in fresh}
+    affected = [row for row in current.get("rows", [])
+                if (row["op"] in selected if replace_mode == "op"
+                    else start <= row["data"] <= end)]
+    if any(row["data"][:7] in closed for row in (*fresh, *affected)):
+        raise ReviewRequired("O arquivo ou as OPs selecionadas atingem uma competência encerrada. "
+                             "O histórico foi preservado; use somente o período em aberto.")
+
+
+def apply_open_ops(parsed, entry, today, read_closed_months, can_write, *,
+                   expected_previous_sha=None, allow_reviewed=False):
+    _assert_authorized(can_write)
+    current = ops.load()
+    plan = plan_open_ops(parsed, current, today, read_closed_months)
+    impact = plan["impact"]
+    sha = impact["sha256_anterior"]
+    if expected_previous_sha is not None and sha != expected_previous_sha:
+        raise ReviewRequired("O histórico OPS mudou desde a prévia. Atualize a conferência.")
+    added = impact["ops_incluidos_ou_alterados"]
+    missing = impact["ops_ausentes_ou_alterados"]
+    if missing and not allow_reviewed:
+        raise ReviewRequired(
+            f"OPS do mês aberto: {missing} registro(s) vigente(s) ausente(s) ou alterado(s). "
+            "Nada foi substituído. Revise em Configurações → Alimentadores → OPS."
+        )
     feeds.verify_current("ops", entry["token"])
     _assert_open(today, read_closed_months)
     _assert_authorized(can_write)
-    if changes:
-        ops.save(parsed, expected_previous_sha=plan["impact"]["sha256_anterior"])
-    elif (ops.read_meta().get("sha256") or "") != plan["impact"]["sha256_anterior"]:
-        raise ReviewRequired("O histórico OPS mudou durante a conferência. Atualize de novo.")
+    if added or missing:
+        result = ops.save(parsed, expected_previous_sha=sha)
+    else:
+        meta = ops.read_meta()
+        if (meta.get("sha256") or "") != sha or meta.get("versao") != ops.VERSION:
+            raise ReviewRequired("O histórico OPS mudou durante a conferência. Atualize de novo.")
+        result = {"saved": False, "meta": meta, "impact": impact}
     _assert_authorized(can_write)
+    feeds.verify_current("ops", entry["token"])
     feeds.mark_applied("ops", entry, len(parsed["rows"]))
-    return f"OPS por lote · {month} · {changes:,} movimentos novos.".replace(",", ".")
+    return {**result, "ops_incluidos_ou_alterados": added}
+
+
+def commit_reviewed_open_ops(parsed, entry, today, read_closed_months, can_write, *,
+                             expected_previous_sha):
+    if not _LOCK.acquire(blocking=False):
+        raise ReviewRequired("Já existe uma integração de movimentos em andamento. Tente novamente.")
+    try:
+        return apply_open_ops(parsed, entry, today, read_closed_months, can_write,
+                              expected_previous_sha=expected_previous_sha, allow_reviewed=True)
+    finally:
+        _LOCK.release()
+
+
+def _sync_ops(entry, today, read_closed_months, can_write):
+    parsed = _current_subset(feeds.parse_current_source("ops", entry["token"]), today)
+    result = apply_open_ops(parsed, entry, today, read_closed_months, can_write)
+    changes = result["ops_incluidos_ou_alterados"]
+    return f"OPS por lote · {today:%Y-%m} · {changes:,} movimentos novos.".replace(",", ".")
 
 
 def refresh_open_movements(today, read_closed_months, *, can_write, kardex_only=False):
