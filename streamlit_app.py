@@ -873,6 +873,8 @@ def central_analitico_context(force: bool = False) -> dict:
 def central_cadastros_context(
     force: bool = False, *, include_parsed: bool = True,
 ) -> dict:
+    if force and not is_admin(st.session_state):
+        return {"available": False, "status": "ERRO", "error": "A sessão ADM não está mais ativa."}
     if force:
         central_data.source_state_for.clear()
         central_data._consumer_status_rows.clear()
@@ -905,7 +907,7 @@ def central_cadastros_context(
         # em vez de baixar a tabela inteira a cada rerun de filtros e widgets.
         confirmed = st.session_state.get("_fm_cadastros_synced") == token
         needs_sync = False
-        if force or not confirmed:
+        if is_admin(st.session_state) and (force or not confirmed):
             sync = central_data.sync_state_for("cadastros")
             try:
                 _catalog_empty = not db.has_cb_catalog()
@@ -919,9 +921,13 @@ def central_cadastros_context(
             )
         if needs_sync or include_parsed:
             parsed, download_meta = load_central_cadastros(token)
-        if force or not confirmed:
+        if needs_sync and not is_admin(st.session_state):
+            raise PermissionError("A sessão ADM não está mais ativa.")
+        if is_admin(st.session_state) and (force or not confirmed):
             if needs_sync:
                 db.sync_cb_catalog(parsed["candidates"])
+                if not is_admin(st.session_state):
+                    raise PermissionError("A sessão ADM não está mais ativa.")
                 central_data.commit_source_sync(
                     "cadastros",
                     token,
@@ -941,6 +947,8 @@ def central_cadastros_context(
         }
     except Exception as exc:
         try:
+            if not needs_sync or not is_admin(st.session_state):
+                raise
             central_data.commit_source_sync(
                 "cadastros",
                 token,
@@ -3331,16 +3339,23 @@ _FM_CORE_READY = perf_counter()
 
 with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
     _manual_movement_refresh = pending_admin_refresh(st.session_state)
-    _automatic_kardex_check = admin_kardex_due(st.session_state)
-    if _manual_movement_refresh or _automatic_kardex_check:
+    _automatic_movement_check = admin_kardex_due(st.session_state)
+    if (_manual_movement_refresh or _automatic_movement_check) and is_admin(st.session_state):
+        _cad_refresh = central_cadastros_context(include_parsed=False)
+        if _cad_refresh.get("synchronized"):
+            load_cb_page_snapshot.clear()
+            load_api_sources.clear()
+            st.success("Cadastro atualizado pela Central.")
+        elif _cad_refresh.get("status") == "ERRO" and is_admin(st.session_state):
+            st.warning("Cadastro não sincronizado. Confira Status API.")
+    if _manual_movement_refresh or _automatic_movement_check:
         with st.spinner("Conferindo movimentos da competência corrente..."):
             _movement_refresh = refresh_open_movements(
                 business_today(),
                 lambda: official_closing_keys(db.list_inventory_imports(), db.list_manual_closing_records()),
                 can_write=lambda: is_admin(st.session_state),
-                kardex_only=not _manual_movement_refresh,
             )
-        if any(message.startswith("Kardex ") for message in _movement_refresh["success"]):
+        if any(message.startswith(("Kardex ", "OPS por lote")) for message in _movement_refresh["success"]):
             for _module in ("movement_analysis_ui", "issue_check_ui"):
                 _loaded_module = sys.modules.get(_module)
                 if _loaded_module is not None:
@@ -5251,7 +5266,11 @@ with _fm_page_surface.container(key=f"fm_route_body_{PAGES.index(page)}"):
                             if ops_view == "Diagnóstico da conferência":
                                 render_issue_check(diagnostics=True)
                             else:
-                                render_ops_feeder()
+                                render_ops_feeder(
+                                    read_closed_months=lambda: official_closing_keys(
+                                        db.list_inventory_imports(), db.list_manual_closing_records()
+                                    ),
+                                )
                     elif feeder == "ANALÍTICO":
                         section_band(
                             "01 · ALIMENTAÇÃO", "ANALÍTICO DE ESTOQUE",

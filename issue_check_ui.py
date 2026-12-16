@@ -1410,8 +1410,15 @@ def _history_warehouses(imports: list[dict]) -> set[str]:
     return found
 
 
-def render_ops_feeder():
+def render_ops_feeder(*, read_closed_months):
     """Fonte OPS: importa e substitui períodos apenas em Configurações."""
+    import central_movement_auto as auto
+    from period_access import business_today, is_admin
+
+    today = business_today()
+    can_write = lambda: is_admin(st.session_state)
+    if not can_write():
+        return
     st.markdown("#### ALIMENTADOR OPS · MOVIMENTAÇÕES COM LOTE")
     st.caption("Fonte exclusiva da Conferência de Baixas. Não altera a base Kardex.")
     try:
@@ -1453,7 +1460,7 @@ def render_ops_feeder():
             )
         if use_central:
             replace_mode = "period"
-            st.caption("A carga da Central substitui somente o intervalo detectado no arquivo.")
+            st.caption("A Central só pode substituir as datas do mês aberto. Meses anteriores ficam intactos.")
         else:
             replace_mode = st.radio(
                 "CRITÉRIO DE SUBSTITUIÇÃO",
@@ -1478,7 +1485,9 @@ def render_ops_feeder():
                 with st.spinner("Lendo movimentações e consolidando OP, produto, lote e data..."):
                     if use_central:
                         try:
-                            parsed_ops = central_feeds.load_parsed("ops", entry["token"])
+                            parsed_ops = auto.load_open_ops(entry, today, read_closed_months)
+                        except auto.ReviewRequired:
+                            raise
                         except Exception as exc:
                             central_feeds.mark_error("ops", entry, exc)
                             raise
@@ -1535,10 +1544,13 @@ def render_ops_feeder():
                             str(current_ops.get("atualizado_em") or ""),
                         )) if current_ops else {}
                     )
-                    plan = ops_lot_source.plan_period_replace(
-                        parsed_ops, previous_snapshot,
-                        replace_mode=replace_mode,
-                    )
+                    if use_central:
+                        plan = auto.plan_open_ops(parsed_ops, previous_snapshot, today, read_closed_months)
+                    else:
+                        auto.assert_ops_periods_open(parsed_ops, previous_snapshot, replace_mode, read_closed_months)
+                        plan = ops_lot_source.plan_period_replace(
+                            parsed_ops, previous_snapshot, replace_mode=replace_mode,
+                        )
                 impact = plan["impact"]
                 st.markdown(
                     "##### PRÉVIA · SUBSTITUIR OPs DO ARQUIVO"
@@ -1571,6 +1583,20 @@ def render_ops_feeder():
                     "movimentos antigos aos registros do arquivo novo. "
                     "Uma cópia da fonte anterior é salva antes da alteração."
                 )
+                if use_central:
+                    removed = impact["ops_ausentes_ou_alterados"]
+                    added = impact["ops_incluidos_ou_alterados"]
+                    st.caption(f"Comparação operacional: {count(removed)} vigentes ausentes ou alterados "
+                               f"· {count(added)} recebidos novos ou alterados.")
+                    if removed:
+                        with st.expander("CONFERIR MOVIMENTOS ALTERADOS NO MÊS ABERTO"):
+                            columns = {"situacao": "Situação", "data": "Data", "op": "OP",
+                                       "codigo": "Produto", "lote": "Lote", "tipo_movimento": "Tipo",
+                                       "tes": "TES", "quantidade": "Quantidade", "documento": "Documento"}
+                            st.dataframe(pd.DataFrame(plan["differences"]).reindex(columns=columns).rename(columns=columns),
+                                         hide_index=True, width="stretch")
+                    if not (removed or added):
+                        st.success("O recorte da Central já está vigente. A confirmação só registra o recebimento.")
                 if impact["alerta_reducao_no_periodo"]:
                     st.warning(
                         "ATENÇÃO: o arquivo novo possui mais de 20% menos "
@@ -1579,7 +1605,7 @@ def render_ops_feeder():
                         + ("conjunto de OPs selecionadas." if replace_mode == "op"
                            else "período informado.")
                     )
-                if not impact["alterou"]:
+                if not impact["alterou"] and not use_central:
                     st.success(
                         "O conteúdo resultante é idêntico ao histórico salvo. "
                         "Nenhuma substituição é necessária."
@@ -1594,11 +1620,13 @@ def render_ops_feeder():
                         "fm_ops_confirm_interval_" + replace_mode + "_"
                         + str(metadata.get("sha256") or "")[:12] + "_"
                         + str(current_ops.get("sha256") or "")[:12]
+                        + ("_" + entry["token"] if use_central else "")
                     ),
                     value=False,
                 )
                 if st.button(
-                    ("CONFIRMAR SUBSTITUIÇÃO DAS OPs" if replace_mode == "op"
+                    ("REGISTRAR RECEBIMENTO DA CENTRAL" if use_central and not (removed or added)
+                     else "CONFIRMAR SUBSTITUIÇÃO DAS OPs" if replace_mode == "op"
                      else "CONFIRMAR SUBSTITUIÇÃO DO PERÍODO OPS"), type="primary",
                     key="fm_issue_ops_save", use_container_width=True,
                     disabled=not accept or (not impact["alterou"] and not use_central),
@@ -1608,12 +1636,19 @@ def render_ops_feeder():
                         "a integridade do histórico OPS..."
                     ):
                         if use_central:
-                            central_feeds.verify_current("ops", entry["token"])
-                        saved_ops = ops_lot_source.save(
-                            parsed_ops,
-                            expected_previous_sha=impact["sha256_anterior"],
-                            replace_mode=replace_mode,
-                        )
+                            if business_today() != today:
+                                raise auto.ReviewRequired("A data mudou desde a prévia. Atualize a página.")
+                            saved_ops = auto.commit_reviewed_open_ops(
+                                parsed_ops, entry, today, read_closed_months, can_write,
+                                expected_previous_sha=impact["sha256_anterior"],
+                            )
+                        else:
+                            auto._assert_authorized(can_write)
+                            auto.assert_ops_periods_open(parsed_ops, previous_snapshot, replace_mode, read_closed_months)
+                            saved_ops = ops_lot_source.save(
+                                parsed_ops, expected_previous_sha=impact["sha256_anterior"],
+                                replace_mode=replace_mode,
+                            )
                     _ops_meta.clear(); _ops_snapshot.clear(); _audit.clear()
                     _operational_snapshot.clear()
                     st.session_state.pop("fm_issue_report_ready", None)
@@ -1624,8 +1659,6 @@ def render_ops_feeder():
                             "O banco não confirmou a versão das regras OPS. "
                             "A atualização não pode ser considerada concluída."
                         )
-                    if use_central:
-                        central_feeds.mark_applied("ops", entry, len(parsed_ops["rows"]))
                     effective = saved_ops["impact"]
                     st.session_state["_fm_issue_ops_flash"] = (
                         (("OPs do relatório substituídas e histórico validado no banco. "
@@ -1637,7 +1670,7 @@ def render_ops_feeder():
                         + " · Substituídos: " + count(effective["substituidos"])
                         + " · Importados: " + count(effective["novos"])
                         + " · Total: " + count(effective["apos_substituicao"])
-                        + ". Backup da versão anterior armazenado."
+                        + (". Backup da versão anterior armazenado." if saved_ops["saved"] else "")
                     )
                     st.rerun()
             except Exception as exc:
