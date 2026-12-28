@@ -915,8 +915,9 @@ def _catalog(frame):
     if profile:
         st.caption(f"Regras da planilha desde {_br_date(profile['inicio'])} · "
                    f"{len(profile['codigos_consumo'])} produtos marcados como consumo para 520/550.")
-        st.caption("Prioridade fixa a partir de 01/12/2026: saídas TES 520/550 com OP "
-                   "identificada na AE são CONSUMO DE OP, antes das condições por tipo ou lista.")
+        st.caption("Prioridade fixa a partir de 01/12/2026: saídas TES 520/550/699/999 "
+                   "com OP na AE → CONSUMO DE OP. TES 499 e 699/999 sem saída vinculada a OP "
+                   "→ INVENTÁRIO (FLUXO DE ESTOQUE). Sem OP, cobre segue as regras de consumo/ajuste comuns.")
     unregistered = [
         item for item in templates
         if item["id"] not in {condition["id"] for condition in config["condicoes"]}

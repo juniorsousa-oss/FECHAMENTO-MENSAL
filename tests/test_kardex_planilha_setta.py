@@ -152,6 +152,60 @@ class SettaWorkbookRulesTest(unittest.TestCase):
             finally:
                 book.close()
 
+    def test_inventory_and_op_consumption_strictly_separate_from_december(self):
+        cfg = deepcopy(self.cfg)
+        cfg["grupos"].append({"id": "sales", "nome": "VENDAS", "tes": ["699"]})
+        cfg = gc.validated(cfg)
+        rows = []
+        for tes, ae, doc, expected in [
+            ("999", "CC", "999-NO-OP", "INVENTÁRIO"),
+            ("999", "OP00001234567", "999-OP", "CONSUMO DE OP"),
+            ("499", "", "499-INV", "INVENTÁRIO"),
+            ("499", "OP00001234567", "499-ENTRADA", "INVENTÁRIO"),
+            ("699", "CC600307", "699-INV", "INVENTÁRIO"),
+            ("699", "OP26023102003", "699-OP", "CONSUMO DE OP"),
+            ("999", "OPINV", "999-MALFORMADA", "INVENTÁRIO"),
+            ("520", "CC600307", "COBRE-CC", "AJUSTE DE ESTOQUE"),
+            ("520", "OP26023102003", "COBRE-OP", "CONSUMO DE OP"),
+        ]:
+            row = sample(tes, date="2026-12-15", doc=doc,
+                         desc="BARRA DE COBRE ELETROLÍTICO NU" if doc.startswith("COBRE") else "PRODUTO")
+            row["ae_original"] = ae
+            if tes == "499":
+                row.update(qtd_saida=0, valor_saida=0, qtd_entrada=1, valor_entrada=5)
+            rows.append((row, expected))
+        # Os dados de novembro e a regra de cobre anterior permanecem intactos.
+        rows.extend([
+            ({**sample("999", doc="999-HIST"), "ae_original": "CC"}, "CONSUMO DE OP"),
+            ({**sample("699", doc="699-HIST"), "ae_original": "CC"}, "VENDAS"),
+            ({**sample("520", desc="BARRA DE COBRE ELETROLÍTICO", doc="COBRE-HIST"),
+              "ae_original": "CC600307"}, "CONSUMO DE OP"),
+        ])
+        frame = pd.DataFrame([movements.classify(r, movements.rules()) for r, _ in rows])
+        result = kc.classify(frame, cfg)
+        self.assertEqual(result["subgrupo_usuario"].tolist(), [expected for _, expected in rows])
+        self.assertTrue(result.iloc[:9]["grupo_usuario"].eq("FLUXO DE ESTOQUE").all())
+        self.assertEqual(result.loc[result["documento"].eq("699-HIST"), "grupo_usuario"].iloc[0], "VENDAS")
+        december = result.loc[result["data"].str.startswith("2026-12")]
+        self.assertTrue(december.loc[december["subgrupo_usuario"].eq("CONSUMO DE OP"), "op_identificada"].ne("").all())
+        self.assertEqual(december["subgrupo_usuario"].eq("INVENTÁRIO").sum(), 5)
+        flow = reports.filtered_kardex(frame, group_names={"FLUXO DE ESTOQUE"}, group_config=cfg)
+        self.assertIn("699-INV", flow["documento"].tolist())
+        self.assertNotIn("699-HIST", flow["documento"].tolist())
+        pd.testing.assert_frame_equal(result[frame.columns], frame)
+        with BytesIO(movements.export_excel(frame, group_config=cfg)) as content:
+            book = load_workbook(content, read_only=True, data_only=True)
+            try:
+                exported = {r[12]: (r[5], r[6]) for r in
+                            book["Movimentações"].iter_rows(min_row=5, values_only=True)}
+                self.assertEqual(exported["699-INV"], ("FLUXO DE ESTOQUE", "INVENTÁRIO"))
+                self.assertEqual(exported["999-OP"], ("FLUXO DE ESTOQUE", "CONSUMO DE OP"))
+                self.assertEqual(exported["999-NO-OP"], ("FLUXO DE ESTOQUE", "INVENTÁRIO"))
+                self.assertEqual(exported["COBRE-CC"], ("FLUXO DE ESTOQUE", "AJUSTE DE ESTOQUE"))
+                self.assertEqual(exported["699-HIST"], ("VENDAS", "VENDAS"))
+            finally:
+                book.close()
+
     def test_priority_history_144_and_export_group_filter(self):
         rows = pd.DataFrame([sample("144", date="2026-10-31", doc="old"), sample("144", doc="new"),
                              sample("520", tipo="II", code="00000002")], index=[5, 5, 1])

@@ -303,6 +303,12 @@ def group_series(frame, data: dict):
     profile = data.get("planilha_setta")
     if profile:
         group = group.mask(~planilha_mask(frame, data) & tes.isin(profile["tes_incluidas"]), UNASSIGNED)
+        if "data" in frame:
+            from kardex_conditions import SETTA_OP_CONSUMPTION_START
+            current = (planilha_mask(frame, data)
+                       & frame["data"].astype("string").str[:10].ge(SETTA_OP_CONSUMPTION_START).fillna(False))
+            # INVENTÁRIO pertence ao fluxo de estoque, não a VENDAS (TES 699).
+            group = group.mask(current & tes.isin(["499", "699", "999"]), "FLUXO DE ESTOQUE")
     return group
 
 
