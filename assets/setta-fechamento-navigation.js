@@ -1,6 +1,6 @@
 (() => {
   // O HTML do topo é reemitido pelo Streamlit; o listener é único por página.
-  const assetVersion = 7;
+  const assetVersion = 8;
   if (window.__settaFechamentoNavigation?.version === assetVersion) return;
   const previous = window.__settaFechamentoNavigation;
   if (previous === true) return; // Live sessions running the legacy script switch on refresh.
@@ -11,7 +11,9 @@
     document.addEventListener(type, listener, {capture, signal: controller.signal});
   const root = document.documentElement;
   const routeSelector = '[class*="st-key-fm_route_body_"]';
-  const renderedRoute = () => document.querySelector('.setta-inv-intro')?.dataset.settaRoute;
+  const intro = () => document.querySelector('.setta-inv-intro');
+  const renderedRoute = () => intro()?.dataset.settaRoute;
+  const retainRoute = () => intro()?.dataset.settaRetainOnUpdate === 'true';
   const busy = new Set(['running', 'rerunRequested', 'stopRequested']);
   let page = null;
   let op = null;
@@ -94,6 +96,7 @@
     page = null;
     delete root.dataset.settaPageUpdating;
     delete root.dataset.settaInventoryNavigating;
+    delete root.dataset.settaPageRetained;
     delete root.dataset.settaNavPlaceholder;
     syncOpHeaders();
   }
@@ -132,7 +135,12 @@
   const isStale = (wrapper) => wrapper && (!live(wrapper) || wrapper.querySelector(staleSelector));
   function beginPage(target = null) {
     if (!page && target === null && !pageSurface()) return;
-    page = { target, start: performance.now(), started: busy.has(appState()) };
+    const current = renderedRoute();
+    // Reloads within KARDEX retain the visible last result; a true route
+    // change always hides the outgoing route to avoid showing old data.
+    const retain = target === null && retainRoute();
+    page = { target, current, retain, start: performance.now(), started: busy.has(appState()) };
+    root.toggleAttribute('data-setta-page-retained', retain);
     root.dataset.settaPageUpdating = 'true';
     root.toggleAttribute('data-setta-inventory-navigating', target !== null);
     delete root.dataset.settaNavPlaceholder;
@@ -180,6 +188,12 @@
       if (page) {
         const elapsed = now - page.start;
         const current = renderedRoute();
+        // Also guard route changes initiated by a callback rather than a menu click.
+        if (page.retain && current !== undefined && current !== page.current) {
+          page.retain = false;
+          delete root.dataset.settaPageRetained;
+          root.toggleAttribute('data-setta-inventory-navigating', true);
+        }
         const wrapper = pageSurface();
         const ready = wrapper?.querySelector('[data-setta-aba-pronta="' + current + '"]');
         if (elapsed > 150) root.dataset.settaNavPlaceholder = 'true';

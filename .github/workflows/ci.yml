@@ -81,6 +81,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_closing_purchases.py'
       - name: Validar análise de movimentações
         run: python -m unittest discover -s tests -p 'test_movement_analysis*.py'
+      - name: Validar transições visuais do KARDEX
+        run: node --test tests/test_kardex_navigation_transition.js
       - name: Validar relatórios centralizados
         run: python -m unittest discover -s tests -p 'test_report*.py'
       - name: Validar base Geral linha por linha e confronto OPS

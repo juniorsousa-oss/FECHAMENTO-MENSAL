@@ -1118,7 +1118,9 @@ def render_results(model, imports):
                 _catalog(view)
 
 
+@st.fragment
 def render_movement_analysis():
+    """Filtros e seleção de linhas atualizam só o KARDEX, não o shell do app."""
     flash = st.session_state.pop("fm_mov_flash", None)
     if flash:
         st.success(flash)

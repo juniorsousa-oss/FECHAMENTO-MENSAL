@@ -287,7 +287,7 @@ def _setta_asset_b64(name: str) -> str:
     return base64.b64encode((ROOT / "assets" / name).read_bytes()).decode("ascii")
 
 
-def render_shell(*, title: str, page_label: str, route_id: int) -> None:
+def render_shell(*, title: str, page_label: str, route_id: int, retain_on_update: bool = False) -> None:
     """Visual reference: the fixed Setta shell shared by MRP and Inventário."""
     assets = ROOT / "assets"
     font = _setta_asset_b64("outfit-latin.woff2")
@@ -311,7 +311,8 @@ def render_shell(*, title: str, page_label: str, route_id: int) -> None:
     )
     st.html(top + f'<script>{navigation}</script>', unsafe_allow_javascript=True)
     st.html(
-        f'<div class="setta-inv-intro" data-setta-route="{int(route_id)}">'
+        f'<div class="setta-inv-intro" data-setta-route="{int(route_id)}" '
+        f'data-setta-retain-on-update="{str(retain_on_update).lower()}">'
         f'<div class="setta-inv-breadcrumb">Fechamento mensal / {escape(page_label)}</div>'
         f'<h1>{escape(page_label)}</h1></div>'
     )

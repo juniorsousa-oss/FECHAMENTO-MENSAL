@@ -122,6 +122,21 @@ class LazyRenderingTests(unittest.TestCase):
         self.assertIn('if page == "Dashboard":', source)
         self.assertIn('elif page == "Conferência de baixas":', source)
 
+    def test_kardex_fragment_retains_in_page_updates_only(self):
+        root = Path(__file__).resolve().parents[1]
+        app = (root / "streamlit_app.py").read_text("utf-8")
+        kardex = (root / "movement_analysis_ui.py").read_text("utf-8")
+        css = (root / "assets/setta-fechamento.css").read_text("utf-8")
+        shell = (root / "ui.py").read_text("utf-8")
+        tree = ast.parse(kardex)
+        render = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                      and node.name == "render_movement_analysis")
+        self.assertTrue(any(ast.unparse(d) == "st.fragment" for d in render.decorator_list))
+        self.assertIn('retain_on_update=page == "Análise de movimentações"', app)
+        self.assertIn('data-setta-retain-on-update=', shell)
+        self.assertIn('html[data-setta-page-updating]:not([data-setta-page-retained])', css)
+        self.assertIn('html[data-setta-page-retained]:not([data-setta-inventory-navigating])', css)
+
     def test_expensive_physical_imports_and_history_require_user_action(self):
         source = (Path(__file__).resolve().parents[1] / "streamlit_app.py").read_text("utf-8")
         self.assertRegex(source, r'if\s+st\.toggle\(\s*"GERENCIAR FONTES E CONTAGENS"')

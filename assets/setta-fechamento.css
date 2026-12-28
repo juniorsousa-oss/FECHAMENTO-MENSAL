@@ -46,12 +46,23 @@ html:not([data-setta-page-updating]) [data-testid="stMainBlockContainer"]
  opacity:1!important;visibility:visible!important;
 }
 .setta-inv-route-loader{display:none}
-html[data-setta-page-updating] [class*="st-key-fm_route_body_"],
-html[data-setta-page-updating] .footer,
+/* O recorte anterior do KARDEX permanece visível até o novo ficar pronto.
+   Durante a atualização, mantém a leitura e o scroll, mas bloqueia cliques
+   no conteúdo em transição. A troca real de página continua isolada. */
+html[data-setta-page-retained]:not([data-setta-inventory-navigating]) [data-testid="stMainBlockContainer"] [data-stale="true"],
+html[data-setta-page-retained]:not([data-setta-inventory-navigating]) [data-testid="stMainBlockContainer"] [data-stale="true"] *{
+ opacity:1!important;visibility:visible!important;transition:none!important;
+}
+html[data-setta-page-retained] [class*="st-key-fm_route_body_"],
+html[data-setta-page-retained] [class*="st-key-fm_route_body_"] *{
+ pointer-events:none!important;
+}
+html[data-setta-page-updating]:not([data-setta-page-retained]) [class*="st-key-fm_route_body_"],
+html[data-setta-page-updating]:not([data-setta-page-retained]) .footer,
 html[data-setta-inventory-navigating] .setta-inv-intro{
  opacity:0!important;visibility:hidden!important;pointer-events:none!important;transition:none!important;
 }
-html[data-setta-page-updating] [class*="st-key-fm_route_body_"] *,
+html[data-setta-page-updating]:not([data-setta-page-retained]) [class*="st-key-fm_route_body_"] *,
 html[data-setta-inventory-navigating] .setta-inv-intro *{
  visibility:hidden!important;pointer-events:none!important;
 }

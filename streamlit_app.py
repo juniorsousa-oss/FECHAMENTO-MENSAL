@@ -3120,6 +3120,7 @@ render_shell(
     title=str(cfg.get("title") or "Fechamento Mensal"),
     page_label=_fm_page_label(page),
     route_id=PAGES.index(page),
+    retain_on_update=page == "Análise de movimentações",
 )
 
 _sidebar_status_class = {
