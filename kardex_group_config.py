@@ -309,6 +309,11 @@ def group_series(frame, data: dict):
                        & frame["data"].astype("string").str[:10].ge(SETTA_OP_CONSUMPTION_START).fillna(False))
             # INVENTÁRIO pertence ao fluxo de estoque, não a VENDAS (TES 699).
             group = group.mask(current & tes.isin(["499", "699", "999"]), "FLUXO DE ESTOQUE")
+            if {"armazem", "tipo"}.issubset(frame.columns):
+                warehouse = frame["armazem"].fillna("").astype(str).str.strip().str.upper()
+                kind = frame["tipo"].fillna("").astype(str).str.strip().str.upper()
+                group = group.mask(current & tes.eq("564") & warehouse.eq("EP") & kind.eq("EP"),
+                                   "FLUXO DE ESTOQUE")
     return group
 
 

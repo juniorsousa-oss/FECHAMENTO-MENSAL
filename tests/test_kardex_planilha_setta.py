@@ -165,7 +165,7 @@ class SettaWorkbookRulesTest(unittest.TestCase):
             ("699", "CC600307", "699-INV", "INVENTÁRIO"),
             ("699", "OP26023102003", "699-OP", "CONSUMO DE OP"),
             ("999", "OPINV", "999-MALFORMADA", "INVENTÁRIO"),
-            ("520", "CC600307", "COBRE-CC", "AJUSTE DE ESTOQUE"),
+            ("520", "CC600307", "COBRE-CC", "CONSUMO DE OP"),
             ("520", "OP26023102003", "COBRE-OP", "CONSUMO DE OP"),
         ]:
             row = sample(tes, date="2026-12-15", doc=doc,
@@ -187,7 +187,9 @@ class SettaWorkbookRulesTest(unittest.TestCase):
         self.assertTrue(result.iloc[:9]["grupo_usuario"].eq("FLUXO DE ESTOQUE").all())
         self.assertEqual(result.loc[result["documento"].eq("699-HIST"), "grupo_usuario"].iloc[0], "VENDAS")
         december = result.loc[result["data"].str.startswith("2026-12")]
-        self.assertTrue(december.loc[december["subgrupo_usuario"].eq("CONSUMO DE OP"), "op_identificada"].ne("").all())
+        except_copper = december["subgrupo_usuario"].eq("CONSUMO DE OP") & december["documento"].ne("COBRE-CC")
+        self.assertTrue(december.loc[except_copper, "op_identificada"].ne("").all())
+        self.assertEqual(december.loc[december["documento"].eq("COBRE-CC"), "op_identificada"].iloc[0], "")
         self.assertEqual(december["subgrupo_usuario"].eq("INVENTÁRIO").sum(), 5)
         flow = reports.filtered_kardex(frame, group_names={"FLUXO DE ESTOQUE"}, group_config=cfg)
         self.assertIn("699-INV", flow["documento"].tolist())
@@ -201,8 +203,53 @@ class SettaWorkbookRulesTest(unittest.TestCase):
                 self.assertEqual(exported["699-INV"], ("FLUXO DE ESTOQUE", "INVENTÁRIO"))
                 self.assertEqual(exported["999-OP"], ("FLUXO DE ESTOQUE", "CONSUMO DE OP"))
                 self.assertEqual(exported["999-NO-OP"], ("FLUXO DE ESTOQUE", "INVENTÁRIO"))
-                self.assertEqual(exported["COBRE-CC"], ("FLUXO DE ESTOQUE", "AJUSTE DE ESTOQUE"))
+                self.assertEqual(exported["COBRE-CC"], ("FLUXO DE ESTOQUE", "CONSUMO DE OP"))
                 self.assertEqual(exported["699-HIST"], ("VENDAS", "VENDAS"))
+            finally:
+                book.close()
+
+    def test_december_adequations_consumption_production_epi_and_non_s2_adjustments(self):
+        cfg = deepcopy(self.cfg)
+        cases = [
+            ("520", "MP", "S2", "04010030", "CC600307", "CONSUMO-520", "MATERIAL DE CONSUMO"),
+            ("520", "MP", "S2", "04010030", "OP26023102003", "OP-520", "CONSUMO DE OP"),
+            ("520", "MP", "S2", "00000009", "CC600307", "AJUSTE-520", "AJUSTE DE ESTOQUE"),
+            ("550", "MP", "S2", "04010030", "CC600307", "NAO-ALTERAR-550", "ACERTO, ADEQUAÇÃO DE ESTOQUE"),
+            ("499", "MP", "S2", "04010030", "CC", "INV", "INVENTÁRIO"),
+            ("020", "II", "S2", "03000099", "CC600307", "DEV-CONSUMO", "MATERIAL DE CONSUMO"),
+            ("040", "PI", "S2", "00051385", "CC600307", "PROD-PI", "PRODUÇÃO INTERNA"),
+            ("040", "PA", "S2", "70030008", "CC600307", "PROD-PA", "PRODUÇÃO INTERNA"),
+            ("564", "EP", "EP", "09000193", "F-000161", "EPI", "CONSUMO DE EPI"),
+            ("564", "EP", "S2", "09000193", "F-000161", "564-FORA-EP", "SEM GRUPO"),
+            ("020", "PA", "E2", "52502451", "CC600307", "AJUSTE-E2", "DEMAIS AJUSTES"),
+            ("020", "EP", "EP", "09090005", "CC601401", "AJUSTE-EP", "DEMAIS AJUSTES"),
+            ("020", "PA", "S2", "52502451", "CC600307", "AJUSTE-S2", "AJUSTE DE ESTOQUE"),
+            ("520", "MP", "EP", "04010030", "CC600307", "AJUSTE-OUTRO", "DEMAIS AJUSTES"),
+        ]
+        rows = [{**sample(tes, tipo=kind, armazem=wh, code=code, doc=doc,
+                           date="2026-12-20"), "ae_original": ae}
+                for tes, kind, wh, code, ae, doc, _ in cases]
+        rows.append({**sample("040", tipo="PI", code="00051385", doc="HIST"),
+                     "ae_original": "CC600307"})
+        frame = pd.DataFrame([movements.classify(r, movements.rules()) for r in rows])
+        result = kc.classify(frame, cfg)
+        self.assertEqual(result["subgrupo_usuario"].tolist(),
+                         [case[-1] for case in cases] + ["RETORNO DE PRODUÇÃO"])
+        self.assertEqual(result.loc[result["documento"].eq("EPI"), "grupo_usuario"].iloc[0],
+                         "FLUXO DE ESTOQUE")
+        self.assertTrue(result.loc[result["subgrupo_usuario"].eq("AJUSTE DE ESTOQUE"), "armazem"].eq("S2").all())
+        pd.testing.assert_frame_equal(result[frame.columns], frame)
+        # EPI (564) também aparece no grupo certo ao exportar com filtro de grupo.
+        flow = reports.filtered_kardex(frame, group_names={"FLUXO DE ESTOQUE"}, group_config=cfg)
+        self.assertIn("EPI", flow["documento"].tolist())
+        self.assertNotIn("564-FORA-EP", flow["documento"].tolist())
+        with BytesIO(movements.export_excel(frame, group_config=cfg)) as content:
+            book = load_workbook(content, read_only=True, data_only=True)
+            try:
+                data = {r[12]: (r[5], r[6]) for r in book["Movimentações"].iter_rows(min_row=5,values_only=True)}
+                self.assertEqual(data["EPI"], ("FLUXO DE ESTOQUE", "CONSUMO DE EPI"))
+                self.assertEqual(data["AJUSTE-E2"], ("FLUXO DE ESTOQUE", "DEMAIS AJUSTES"))
+                self.assertEqual(data["CONSUMO-520"], ("FLUXO DE ESTOQUE", "MATERIAL DE CONSUMO"))
             finally:
                 book.close()
 

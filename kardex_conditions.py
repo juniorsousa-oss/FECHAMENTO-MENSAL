@@ -30,6 +30,19 @@ SETTA_OP_CONSUMPTION_RULE = "kardex_setta_520_550_op"
 SETTA_INVENTORY_OP_RULE = "kardex_setta_999_699_op"
 SETTA_INVENTORY_RULE = "kardex_setta_inventario"
 INVENTORY = "INVENTÁRIO"
+OTHER_ADJUSTMENTS = "DEMAIS AJUSTES"
+# Produtos identificados pelo titular na coluna ADEQUAÇÃO do KARDEX de dezembro.
+# Escopo TES 520 / S2 / CC600307: não reclassificar compras, inventário ou TES 550.
+SETTA_DEC_520_CONSUMABLE_CODES = frozenset((
+    '00000402', '00020091', '00060034', '00060101', '00060105',
+    '00060122', '00060662', '00060664', '00060671', '00100023',
+    '00100782', '03000113', '03000239', '03000288', '04010030',
+    '04010043', '04010066', '04010078', '04010104', '04010106',
+    '04010194', '04010331', '04010653', '04010727', '04010733',
+    '04010735', '04010740', '04010756', '04010761', '04010789',
+    '04010823', '04010870', '04011045', '04020014', '06050210',
+))
+
 PRODUCTION_RETURN = "RETORNO DE PRODUÇÃO"
 
 # Identificadores estáveis. A lista persistida define a ordem e pode ser
@@ -69,7 +82,7 @@ SETTA_TEMPLATES = [
     {"id": f"kardex_setta_{rule}", "regra": "setta_" + rule, "nome": name, "criterio": criterion}
     for rule, name, criterion in [
         ("520_barra_cobre", "520 · Barra de cobre eletrolítico",
-         "Até 30/11/2026: saída TES 520 de BARRA DE COBRE ELETROLÍTICO → CONSUMO DE OP; desde dezembro, somente com OP identificada na AE"),
+         "Saída TES 520 de BARRA DE COBRE ELETROLÍTICO → CONSUMO DE OP, mesmo sem OP na AE (consumo indireto nas OPs)"),
         ("520_ii", "520 · Tipo II", "TES 520 + tipo II → MATERIAL DE CONSUMO"),
         ("520_ep", "520 · Tipo EP", "TES 520 + tipo EP → MATERIAL DE CONSUMO"),
         ("550_ii", "550 · Tipo II", "TES 550 + tipo II → CONSUMO"),
@@ -165,7 +178,7 @@ def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
     listed = out["codigo"].fillna("").astype(str).str.strip().str.zfill(8).isin(profile["codigos_consumo"])
     current_rules = out["data"].astype("string").str[:10].ge(SETTA_OP_CONSUMPTION_START).fillna(False)
     matches = {
-        # A exceção histórica de cobre sem OP não vale para dezembro em diante.
+        # A exceção histórica é preservada; a condição de dezembro é prioritária.
         "setta_520_barra_cobre": (tes.eq("520") & outgoing & copper_bar & ~current_rules, ELECTROLYTIC_COPPER_CONSUMPTION),
         "setta_520_ii": (tes.eq("520") & kind.eq("II"), CONSUMABLE),
         "setta_520_ep": (tes.eq("520") & kind.eq("EP"), CONSUMABLE),
@@ -188,15 +201,38 @@ def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
     op_consumption = current_rules & tes.isin(["520", "550"]) & op & op_outgoing
     inventory_op = current_rules & tes.isin(["999", "699"]) & op & op_outgoing
     inventory = current_rules & tes.isin(["499", "999", "699"]) & ~inventory_op
+    # Exceção validada: barras eletrolíticas baixadas no CC são usadas nas OPs,
+    # sem inventar preenchimento de AE nem número de OP.
+    copper_op = current_rules & tes.eq("520") & outgoing & copper_bar & ~op_consumption
+    warehouse = out["armazem"].fillna("").astype(str).str.strip().str.upper()
+    cc = out.get("cc_identificado", pd.Series("", index=out.index))
+    cc = cc.fillna("").astype(str).str.strip().str.lstrip("0")
+    code = out["codigo"].fillna("").astype(str).str.strip().str.zfill(8)
+    # Adequações de dezembro: as condições são restritas à natureza do movimento,
+    # sem transformar as aquisições ou o inventário dos mesmos produtos.
+    marked_consumption = (current_rules & warehouse.eq("S2") & cc.eq("600307")
+                          & tes.eq("520") & code.isin(SETTA_DEC_520_CONSUMABLE_CODES)
+                          & ~op & op_outgoing)
+    return_consumption = (current_rules & warehouse.eq("S2") & tes.eq("020")
+                          & kind.eq("II") & cc.eq("600307"))
+    production_040 = (current_rules & warehouse.eq("S2") & tes.eq("040")
+                      & kind.isin(["PA", "PI"]))
+    epi_564 = (current_rules & warehouse.eq("EP") & tes.eq("564") & kind.eq("EP"))
     for mask, label, rule_id in (
         (op_consumption, ELECTROLYTIC_COPPER_CONSUMPTION, SETTA_OP_CONSUMPTION_RULE),
         (inventory_op, ELECTROLYTIC_COPPER_CONSUMPTION, SETTA_INVENTORY_OP_RULE),
         (inventory, INVENTORY, SETTA_INVENTORY_RULE),
+        (copper_op, ELECTROLYTIC_COPPER_CONSUMPTION, "kardex_setta_520_barra_cobre"),
+        (marked_consumption & ~copper_op, CONSUMABLE, "kardex_setta_520_consumo_dez"),
+        (return_consumption, CONSUMABLE, "kardex_setta_020_ii_dez"),
+        (production_040, PRODUCTION, "kardex_setta_040_pa_pi_dez"),
+        (epi_564, EPI, "kardex_setta_564_epi_dez"),
     ):
         out.loc[mask, "subgrupo_usuario"] = label
         out.loc[mask, "condicao_id"] = rule_id
         out.loc[mask, "condicao_ordem"] = 0
-    pending = ~(op_consumption | inventory_op | inventory)
+    pending = ~(op_consumption | inventory_op | inventory | copper_op | marked_consumption
+                | return_consumption | production_040 | epi_564)
     active_rules = [item for item in config.get("condicoes", []) if item.get("regra") in matches]
     for priority, item in enumerate(active_rules, 1):
         mask, target = matches[item["regra"]]
@@ -205,6 +241,13 @@ def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
         out.loc[mask, "condicao_id"] = item["id"]
         out.loc[mask, "condicao_ordem"] = priority
         pending &= ~mask
+    # AJUSTE DE ESTOQUE é exclusivo do S2. Não excluir movimentos dos demais
+    # armazéns nem alterar entradas/saídas: apenas separar seu subgrupo.
+    other_adjustments = (current_rules & warehouse.ne("") & warehouse.ne("S2")
+                         & out["subgrupo_usuario"].eq(STOCK_ADJUSTMENT))
+    out.loc[other_adjustments, "subgrupo_usuario"] = OTHER_ADJUSTMENTS
+    out.loc[other_adjustments, "condicao_id"] = "kardex_setta_demais_ajustes"
+    out.loc[other_adjustments, "condicao_ordem"] = 0
     return out
 
 

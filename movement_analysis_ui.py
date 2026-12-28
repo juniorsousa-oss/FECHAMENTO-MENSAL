@@ -917,7 +917,12 @@ def _catalog(frame):
                    f"{len(profile['codigos_consumo'])} produtos marcados como consumo para 520/550.")
         st.caption("Prioridade fixa a partir de 01/12/2026: saídas TES 520/550/699/999 "
                    "com OP na AE → CONSUMO DE OP. TES 499 e 699/999 sem saída vinculada a OP "
-                   "→ INVENTÁRIO (FLUXO DE ESTOQUE). Sem OP, cobre segue as regras de consumo/ajuste comuns.")
+                   "→ INVENTÁRIO (FLUXO DE ESTOQUE). Exceção: barras de cobre eletrolítico 520 "
+                   "também são CONSUMO DE OP sem número de OP na AE.")
+        st.caption("Adequações de dezembro: 35 códigos de consumo (TES 520/S2/CC600307); "
+                   "020 tipo II/S2/CC600307 → MATERIAL DE CONSUMO; "
+                   "040 PA/PI no S2 → PRODUÇÃO INTERNA; 564 tipo EP no armazém EP → CONSUMO DE EPI. "
+                   "AJUSTE DE ESTOQUE apenas no S2; demais armazéns → DEMAIS AJUSTES.")
     unregistered = [
         item for item in templates
         if item["id"] not in {condition["id"] for condition in config["condicoes"]}
