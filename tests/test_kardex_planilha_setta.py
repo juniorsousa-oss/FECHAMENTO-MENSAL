@@ -100,6 +100,58 @@ class SettaWorkbookRulesTest(unittest.TestCase):
             finally:
                 book.close()
 
+    def test_520_550_with_op_override_type_list_and_production_in_open_competence(self):
+        rows = []
+        for tes in ("520", "550"):
+            for kind, code, desc, name in [
+                ("II", "00000001", "PRODUTO", "II"),
+                ("EP", "00000001", "PRODUTO", "EP"),
+                ("MP", "00000002", "PRODUTO", "LISTA"),
+                ("MP", "00000003", "PRODUTO", "PADRAO"),
+                ("PI", "00000004", "TC 15 KV", "TC"),
+            ]:
+                rows.append({**sample(tes, tipo=kind, code=code, desc=desc,
+                                      date="2026-12-15", doc=f"{tes}-{name}"),
+                             "ae_original": "OP00001234567"})
+        rows.extend([
+            {**sample("550", tipo="II", date="2026-12-15", doc="CC"),
+             "ae_original": "CC600307"},
+            {**sample("520", tipo="II", date="2026-12-15", doc="SEMOP")},
+            {**sample("550", tipo="II", date="2026-11-15", doc="HIST"),
+             "ae_original": "OP00001234567"},
+            {**sample("550", tipo="II", date="2026-12-15", doc="ENTRADA"),
+             "ae_original": "OP00001234567", "qtd_saida": 0, "valor_saida": 0,
+             "qtd_entrada": 1, "valor_entrada": 5},
+            {**sample("520", tipo="II", date="2026-12-15", doc="NEGATIVO"),
+             "ae_original": "OP00001234567", "qtd_saida": -1, "valor_saida": -5},
+            {**sample("999", tipo="II", date="2026-12-15", doc="999"),
+             "ae_original": "OP00001234567"},
+        ])
+        # Mesmo enriquecimento utilizado na importação do KARDEX pela tela.
+        frame = pd.DataFrame([movements.classify(r, movements.rules()) for r in rows])
+        result = kc.classify(frame, self.cfg).set_index("documento")
+        op_docs = [r["documento"] for r in rows[:10]] + ["NEGATIVO"]
+        self.assertTrue(result.loc[op_docs, "subgrupo_usuario"].eq("CONSUMO DE OP").all())
+        self.assertTrue(result.loc[op_docs, "condicao_id"].eq(kc.SETTA_OP_CONSUMPTION_RULE).all())
+        self.assertEqual(result.loc[["CC", "SEMOP", "HIST", "ENTRADA", "999"],
+                                    "subgrupo_usuario"].tolist(),
+                         ["CONSUMO", "MATERIAL DE CONSUMO", "CONSUMO",
+                          "CONSUMO", "CONSUMO DE OP"])
+        self.assertFalse(result.loc[["CC", "SEMOP", "HIST", "ENTRADA", "999"],
+                                   "condicao_id"].eq(kc.SETTA_OP_CONSUMPTION_RULE).any())
+        pd.testing.assert_frame_equal(result.reset_index()[frame.columns], frame)
+        # O Excel usa exatamente a mesma regra que a visão.
+        with BytesIO(movements.export_excel(frame, group_config=self.cfg)) as content:
+            book = load_workbook(content, read_only=True, data_only=True)
+            try:
+                exported = {r[12]: r[6] for r in
+                            book["Movimentações"].iter_rows(min_row=5, values_only=True)}
+                self.assertTrue(all(exported[doc] == "CONSUMO DE OP" for doc in op_docs))
+                self.assertEqual(exported["CC"], "CONSUMO")
+                self.assertEqual(exported["HIST"], "CONSUMO")
+            finally:
+                book.close()
+
     def test_priority_history_144_and_export_group_filter(self):
         rows = pd.DataFrame([sample("144", date="2026-10-31", doc="old"), sample("144", doc="new"),
                              sample("520", tipo="II", code="00000002")], index=[5, 5, 1])

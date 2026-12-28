@@ -24,6 +24,9 @@ TRANSFER = "TRANSFERÊNCIA DE ARMAZÉM"
 FALLBACK_STOCK = "ADEQUAÇÃO DE ESTOQUE"
 STOCK_ADJUSTMENT = "AJUSTE DE ESTOQUE"
 ELECTROLYTIC_COPPER_CONSUMPTION = "CONSUMO DE OP"
+# Dezembro/2026 é a competência aberta quando a regra foi corrigida.
+SETTA_OP_CONSUMPTION_START = "2026-12-01"
+SETTA_OP_CONSUMPTION_RULE = "kardex_setta_520_550_op"
 PRODUCTION_RETURN = "RETORNO DE PRODUÇÃO"
 
 # Identificadores estáveis. A lista persistida define a ordem e pode ser
@@ -168,7 +171,21 @@ def _classify_setta(frame: pd.DataFrame, config: dict) -> pd.DataFrame:
         "setta_040_tc_tp": (tes.eq("040") & tc_tp, PRODUCTION),
         "setta_550_tc_tp": (tes.eq("550") & tc_tp & kind.eq("PI"), PRODUCTION),
     }
-    pending = pd.Series(True, index=out.index)
+    # Uma saída vinculada a OP é consumo da ordem, antes de tipo, lista
+    # ou subgrupo-base. Manter o fechamento de novembro sem reclassificação.
+    # OP é extraída do campo AE pelo modelo, nunca presumida por CC/código.
+    op = out.get("op_identificada", pd.Series("", index=out.index))
+    op = op.fillna("").astype(str).str.strip().str.fullmatch(r"OP\d+", case=False)
+    op_outgoing = (
+        pd.to_numeric(out.get("qtd_saida", zero), errors="coerce").fillna(0).ne(0)
+        | pd.to_numeric(out.get("valor_saida", zero), errors="coerce").fillna(0).ne(0)
+    )
+    op_consumption = (tes.isin(["520", "550"]) & op & op_outgoing
+                      & out["data"].astype("string").str[:10].ge(SETTA_OP_CONSUMPTION_START).fillna(False))
+    out.loc[op_consumption, "subgrupo_usuario"] = ELECTROLYTIC_COPPER_CONSUMPTION
+    out.loc[op_consumption, "condicao_id"] = SETTA_OP_CONSUMPTION_RULE
+    out.loc[op_consumption, "condicao_ordem"] = 0
+    pending = ~op_consumption
     active_rules = [item for item in config.get("condicoes", []) if item.get("regra") in matches]
     for priority, item in enumerate(active_rules, 1):
         mask, target = matches[item["regra"]]
