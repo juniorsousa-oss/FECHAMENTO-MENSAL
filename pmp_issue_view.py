@@ -1165,13 +1165,15 @@ CARD_STYLE = """
  background:#fff;border:1px solid #aeb7be;border-radius:12px;
  box-shadow:0 2px 5px #19273612;
 }
-/* Mesmas guias do resumo e dos quatro indicadores de cada OP.
-   A quinta coluna é exclusiva do total geral, sem mudar a aparência. */
+/* Resumo independente dos cards de OP: quatro indicadores e dois valores. */
 .st-key-fm_issue_summary,[class*="st-key-fm_issue_card_"]{
  container-type:inline-size;--fm-op-grid-gap:.55rem;
 }
 [class*="st-key-fm_issue_card_"]{--fm-op-action-width:13rem}
-.st-key-fm_issue_summary [data-testid="stHorizontalBlock"],
+.st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
+ display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr)) repeat(2,minmax(0,1.75fr));
+ gap:var(--fm-op-grid-gap)!important;align-items:start;
+}
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{
  display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.55fr);
  gap:var(--fm-op-grid-gap)!important;
@@ -1181,21 +1183,22 @@ CARD_STYLE = """
  min-width:0!important;width:auto!important;
 }
 .st-key-fm_issue_summary [data-testid="stMetric"]{
- min-width:0;text-align:left;box-sizing:border-box;padding-inline:.5rem;
+ min-width:0;text-align:left;box-sizing:border-box;padding-inline:.25rem;
 }
 .st-key-fm_issue_summary [data-testid="stMetricValue"]{
- font-size:clamp(1.05rem,2vw,1.6rem);white-space:normal;overflow-wrap:anywhere;
+ font-size:clamp(1.05rem,2cqw,1.6rem);white-space:normal;overflow-wrap:anywhere;
  font-variant-numeric:tabular-nums;
 }
-/* Só o total em reais fecha a faixa à direita; as quatro guias não mudam. */
-.st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetric"]{
+/* Os dois valores permanecem lado a lado, com a mesma hierarquia visual. */
+.st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetric"]{
  padding-inline-end:0;text-align:right;
 }
-.st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetricLabel"]{
- display:flex;width:100%;justify-content:flex-end;gap:.375rem;
+.st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetricLabel"]{
+ display:flex;width:100%;justify-content:flex-end;gap:.25rem;
 }
-.st-key-fm_issue_summary [data-testid="stColumn"]:last-child [data-testid="stMetricValue"]{
+.st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetricValue"]{
  width:100%;text-align:right;justify-content:flex-end;
+ font-size:clamp(.95rem,1.82cqw,1.6rem);white-space:nowrap;overflow-wrap:normal;
 }
 [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{
  grid-column:span 4;
@@ -1212,18 +1215,25 @@ CARD_STYLE = """
 [class*="st-key-fm_issue_row_"] button{
  width:min(100%,var(--fm-op-action-width));min-height:2.5rem;height:auto;white-space:normal;overflow-wrap:anywhere;
 }
-/* A faixa macro distribui os espaços entre os cinco indicadores igualmente,
-   preservando a margem direita do total. A grade dos cards de OP é independente. */
-@container (width > 740px){
+/* Telas intermediárias: quatro contagens em cima, dois valores embaixo. */
+@container (max-width:1100px){
  .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
-  display:flex!important;flex-wrap:nowrap;justify-content:space-between;
+  grid-template-columns:repeat(4,minmax(0,1fr));
  }
- .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{
-  flex:0 1 auto!important;width:max-content!important;
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:nth-last-child(-n+2){
+  grid-column:span 2;
  }
- .st-key-fm_issue_summary [data-testid="stMetric"]{padding-inline:0}
+ .st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetric"]{
+  text-align:left;padding-top:.35rem;border-top:1px solid #e0e5e8;
+ }
+ .st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetricLabel"],
+ .st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetricValue"]{
+  text-align:left;justify-content:flex-start;
+ }
+ .st-key-fm_issue_summary [data-testid="stColumn"]:nth-last-child(-n+2) [data-testid="stMetricValue"]{
+  font-size:clamp(.95rem,3.3cqw,1.6rem);
+ }
 }
-/* Usa toda a quinta coluna, com a mesma borda direita do último valor. */
 @container (width > 740px){
  [class*="st-key-fm_issue_row_"] button{width:100%}
 }
@@ -1231,8 +1241,8 @@ CARD_STYLE = """
  .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]{
   grid-template-columns:repeat(2,minmax(0,1fr));
  }
- .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:last-child{
-  grid-column:1/-1;
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:nth-last-child(-n+2){
+  grid-column:span 1;
  }
  [class*="st-key-fm_issue_row_"] [data-testid="stHorizontalBlock"]{
   grid-template-columns:minmax(0,1fr);
@@ -1242,6 +1252,11 @@ CARD_STYLE = """
  }
  .fm-op-counts{grid-template-columns:repeat(2,minmax(0,1fr))!important}
  [class*="st-key-fm_issue_row_"] [data-testid="stButton"]{justify-content:flex-end}
+}
+@container (max-width:360px){
+ .st-key-fm_issue_summary [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:nth-last-child(-n+2){
+  grid-column:1/-1;
+ }
 }
 @container (max-width:540px){
  [class*="st-key-fm_issue_row_"] button{width:100%}
@@ -1429,10 +1444,10 @@ def render_view():
         st.session_state[OPEN_CARD] = None
     st.html(CARD_STYLE)
     with st.container(border=True, key="fm_issue_summary"):
-        cols = st.columns([1, 1, 1, 1, 1.55])
-        for col, (label, field) in zip(cols, METRICS):
+        cols = st.columns([1, 1, 1, 1, 1.75, 1.75])
+        for col, (label, field) in zip(cols[:4], METRICS):
             col.metric(label, format_count(view[field].sum()))
-        cols[-1].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
+        cols[-2].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
                         help="Baixa acumulada dos filtros aplicados, incluindo outros meses.")
         unavailable = int(view["Valor real mês"].isna().sum())
         monthly_label = f"Baixa real {month:%m/%Y}" + (" (parcial)" if unavailable else "")

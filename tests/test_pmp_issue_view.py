@@ -305,6 +305,12 @@ with patch.object(p.browser, "mount", side_effect=lambda job: {"id": job["id"], 
         date_mode.set_value("Faturamento").run()
         self.assertEqual([m.value for m in app.metric if m.label == "Baixa efetiva total"],
                          ["R$ 52,80"])
+        # The summary must have six separate native Streamlit columns.
+        columns = [column for column in app.get("column") if column.get("metric")]
+        self.assertEqual(len(columns), 6)
+        self.assertEqual([len(c.get("metric")) for c in columns], [1] * 6)
+        self.assertEqual(columns[-2].get("metric")[0].label, "Baixa efetiva total")
+        self.assertTrue(columns[-1].get("metric")[0].label.startswith("Baixa real "))
         date_filter.set_value((date(2026,11,18),date(2026,11,18))).run()
         self.assertFalse(app.exception)
         self.assertEqual([b.key for b in app.button if b.key.startswith("fm_pmp_expand_")],
