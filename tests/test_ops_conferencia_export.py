@@ -52,9 +52,12 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         summary, details = fixtures()
         filtered = view.filter_orders(summary, "Cliente demonstrativo", "Todas",
                                       (date(2026, 12, 2),))
+        filtered = filtered.copy()
+        filtered["Valor real mês"] = D("2.34")
+        filtered["Materiais baixados mês"] = 1
         payload = export.export_workbook(filtered, details, card_status=view.card_status,
                                          material_conclusion=view.material_conclusion,
-                                         context="Relatório de OPs v7")
+                                         context="Relatório de OPs v7", issue_month_label="12/2026")
         book = load_workbook(BytesIO(payload))
         self.assertEqual(book.sheetnames, ["OPs Geral", "Materiais"])
         op_ws, mat_ws = book.worksheets
@@ -71,6 +74,9 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         self.assertEqual(ops["00123400"]["Faturamento"], datetime(2026, 12, 2))
         self.assertEqual(ops["00123400"]["Baixa prevista (R$)"], 12.50)
         self.assertEqual(ops["00123400"]["Baixa real (R$)"], 12.34)
+        self.assertEqual(ops["00123400"]["Baixa real mês (R$)"], 2.34)
+        self.assertEqual(ops["00123400"]["Materiais no mês"], 1)
+        self.assertIn("12/2026", op_ws["A2"].value)
         self.assertEqual(ops["00123402"]["Itens a validar"], 1)
         self.assertNotIn(("00123400", "00000000"), items)
         self.assertEqual(items["00123401", "00000001"]["Ação"], "Falta baixar")
@@ -86,7 +92,7 @@ class TestOpsConferenceWorkbook(unittest.TestCase):
         book = load_workbook(BytesIO(export.export_workbook(summary, details)))
         ops, materials = book.worksheets
         self.assertEqual(set(map(str, ops.merged_cells.ranges)),
-                         {"A1:J1", "A2:J2", "A3:D3", "E3:H3", "I3:J3"})
+                         {"A1:L1", "A2:L2", "A3:D3", "E3:H3", "I3:L3"})
         self.assertEqual(set(map(str, materials.merged_cells.ranges)),
                          {"A1:J1", "A2:J2", "A3:C3", "D3:F3", "G3:I3"})
         self.assertEqual(ops["I3"].value, "VALORES DE BAIXA")

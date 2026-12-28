@@ -779,3 +779,39 @@ class BrowserOpsUpdateRegression(unittest.TestCase):
         self.assertEqual(material[excess][3], "Baixa a maior")
         self.assertEqual(material[excess][7], 10)
         book.close()
+
+class TestMonthlyIssue(unittest.TestCase):
+    def test_monthly_actual_uses_emission_not_first_report_and_preserves_accumulated(self):
+        from datetime import date
+        from pmp_issue_view import summarize_ops, select_issue_month, monthly_total, issue_month, cost_summary
+        D = Decimal
+        op = "26030801001"
+        ctx = {"cliente":"A","descricao":"P","faturamento":"23/12/2026","carregamento":"NI","patio":"0"}
+        def entry(code, day, qty, cost, tes="999", kind="RE1", doc="d"):
+            return ((op, code, doc, day, kind, tes, "000001"),
+                    (D(qty), None if cost is None else D(cost), cost is None, code, "UN"))
+        ledger = [
+            entry("00000001","2026-10-29","98","16654.62"),
+            entry("00000002","2026-12-28","2","9500.82","550","RE0"),
+            entry("00000002","2026-12-31","-1","-100","550","DE0"),
+            entry("00000003","2027-01-01","1","10"),
+            entry("00000004","2026-12-01","1","99999","010","PR0"),
+        ]
+        parsed = summarize_ops(ledger)
+        summary, detail = calculate({op:ctx},set(),[],*parsed)
+        self.assertEqual(summary.iloc[0]["Valor real"], D("26065.44"))
+        december = select_issue_month(summary,date(2026,12,1))
+        self.assertEqual(monthly_total(december),D("9400.82"))
+        self.assertEqual(december.iloc[0]["Materiais baixados mês"],1)
+        self.assertEqual(december.iloc[0]["Itens baixa mês"][0]["Quantidade líquida"],D(1))
+        self.assertEqual(december.iloc[0]["Valor real"],D("26065.44"))
+        self.assertEqual(monthly_total(select_issue_month(summary,date(2026,10,1))),D("16654.62"))
+        self.assertEqual(monthly_total(select_issue_month(summary,date(2026,11,1))),D(0))
+        self.assertEqual(issue_month((date(2026,10,29),date(2026,10,30))),date(2026,10,1))
+        self.assertIn("Baixa real 12/2026",cost_summary(december.iloc[0]))
+        self.assertIn("R$ 9.400,82",cost_summary(december.iloc[0]))
+        for bad in (entry("00000005","","1","20"),entry("00000005","2026-12-02","1",None)):
+            s,_ = calculate({op:ctx},set(),[],*summarize_ops(ledger+[bad]))
+            bad_view = select_issue_month(s,date(2026,12,1))
+            self.assertIsNone(monthly_total(bad_view))
+            self.assertIn("não apurado",bad_view.iloc[0]["Aviso baixa mês"])

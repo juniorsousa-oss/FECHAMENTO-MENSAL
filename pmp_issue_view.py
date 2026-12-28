@@ -24,7 +24,7 @@ EPS = Decimal("0.000001")
 EXCLUDED = {"010", "020", "040"}
 KEYS = ("for001", "relatorio_geral", "ops")
 # Invalida resultados quando a estrutura do leitor ou do cálculo mudar.
-VIEW_SCHEMA = 13
+VIEW_SCHEMA = 14
 
 
 def parse_plan(matrix):
@@ -267,9 +267,74 @@ def full_duplicate_hint(need, checked, rows):
     )
 
 
+def monthly_issue_index(ledger):
+    """Agrupa o custo real líquido pela emissão de cada movimento, não pela data da OP.
+
+    Usa a mesma regra TES e o mesmo ledger conciliado das baixas acumuladas.
+    Não atribui movimentos sem data a nenhuma competência.
+    """
+    months = defaultdict(lambda: defaultdict(dict))
+    undated = defaultdict(int)
+    for (op, code, _, day, _, tes, _), (qty, cost, missing, description, unit) in ledger or ():
+        if tes in EXCLUDED or not (qty or cost or missing):
+            continue
+        if not day:
+            undated[op] += 1
+            continue
+        item = months[op][day[:7]].setdefault(code, {
+            "Código": code, "Material": description, "UM": unit,
+            "Quantidade líquida": ZERO, "Valor real": ZERO, "Sem custo": 0,
+        })
+        item["Quantidade líquida"] += qty
+        if cost is not None:
+            item["Valor real"] += cost
+        if missing or (qty and cost is None):
+            item["Sem custo"] += 1
+    return months, undated
+
+
+def issue_month(period=()):
+    """Competência inteira selecionada no filtro; padrão é o mês atual (BRT)."""
+    if period and period[0].strftime("%Y-%m") == period[-1].strftime("%Y-%m"):
+        return month_bounds(period[0])[0]
+    return month_bounds()[0]
+
+
+def select_issue_month(view, month):
+    """Adiciona a visão mensal ao resultado sem alterar os saldos e divergências históricos."""
+    result = view.copy()
+    key = month.strftime("%Y-%m")
+    costs, counts, items, notices = [], [], [], []
+    for row in result.to_dict("records"):
+        history = row.get("Baixas mensais")
+        monthly = list((history or {}).get(key, {}).values()) if isinstance(history, dict) else []
+        missing = sum(x["Sem custo"] for x in monthly)
+        unknown = row.get("Movimentos sem data", 0)
+        reliable = isinstance(history, dict) and not unknown and not missing
+        costs.append(sum((x["Valor real"] for x in monthly), ZERO) if reliable else None)
+        counts.append(len(monthly) if isinstance(history, dict) else None)
+        items.append(monthly)
+        notices.append("Movimentos sem data ou custo: valor mensal não apurado."
+                       if unknown or missing else
+                       "Sem referência no OPS." if not isinstance(history, dict) else "")
+    result["Competência baixa"] = month.strftime("%m/%Y")
+    result["Valor real mês"] = costs
+    result["Materiais baixados mês"] = counts
+    result["Itens baixa mês"] = items
+    result["Aviso baixa mês"] = notices
+    return result
+
+
+def monthly_total(view):
+    values = view["Valor real mês"]
+    # A indicação de cobertura acompanha a soma de valores comprovados.
+    return effective_total(values)
+
+
 def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_costs=None,
               missing_costs=None, ops_movements=None, ops_labels=None, ops_first_dates=None, ops_ledger=None, *, prices=None):
     prices = prices or {}
+    monthly, undated = monthly_issue_index(ops_ledger)
     missing_costs = missing_costs or {}
     ops_movements = ops_movements or {}
     ops_labels = ops_labels or {}
@@ -490,6 +555,8 @@ def calculate(plan, conflicts, general, amounts, ops_seen, ops_lots, actual_cost
             "Data de reporte": ops_first_dates.get(op, ""),
             "Valor previsto": forecast, "Materiais sem preço": unpriced,
             "Valor real": actual, "Movimentos sem custo": cost_gaps,
+            "Baixas mensais": dict(monthly.get(op, {})) if ops_ledger is not None and op in ops_seen else None,
+            "Movimentos sem data": undated.get(op, 0),
             "Valor previsto a separar": separation_estimate,
             "Itens totais": total if total else None,
             "Separados": sep if total else None, "Conferidos": conf if total else None,
@@ -987,12 +1054,18 @@ def cost_summary(row):
     values = []
     for label, field, hint in (
         ("Baixa prevista", "Valor previsto", "Soma dos materiais com preço no Cadastro."),
-        ("Baixa real", "Valor real", "Soma dos valores de baixa registrados no OPS."),
+        ("Baixa real acumulada", "Valor real", "Soma dos valores de baixa registrados no OPS em todos os meses."),
+        ("Baixa real " + str(row.get("Competência baixa", "mês atual")), "Valor real mês",
+         "Valor líquido dos movimentos do OPS emitidos na competência indicada."),
     ):
         cents = money_text(row.get(field))
-        kind = "real" if field == "Valor real" else "planned"
-        values.append(f'<div class="fm-op-cost-{kind}" title="{hint}">'
-                      f'<small>{label}</small><strong>{cents}</strong></div>')
+        kind = "real" if field == "Valor real mês" else "planned"
+        hint = str(row.get("Aviso baixa mês") or hint) if field == "Valor real mês" else hint
+        count = row.get("Materiais baixados mês")
+        subtitle = (f'<span>{int(count)} materiais movimentados</span>'
+                    if field == "Valor real mês" and pd.notna(count) else "")
+        values.append(f'<div class="fm-op-cost-{kind}" title="{escape(hint)}">'
+                      f'<small>{escape(label)}</small><strong>{cents}</strong>{subtitle}</div>')
     pending = row.get("Pend. separação")
     if pd.notna(pending) and pending > 0:
         cents = money_text(row.get("Valor previsto a separar"))
@@ -1055,6 +1128,15 @@ def render_card(row, details, positions):
             st.warning(f"Sem referência no {missing}.")
         else:
             st.info("Nenhuma pendência ou diferença entre conferido e baixado.")
+        monthly_items = row.get("Itens baixa mês")
+        if isinstance(monthly_items, list) and monthly_items:
+            st.caption(f'Baixas reais de {row["Competência baixa"]} · quantidades líquidas por material')
+            st.dataframe(pd.DataFrame([{
+                "Código": item["Código"], "Material": item["Material"], "UM": item["UM"],
+                "Quantidade líquida": float(item["Quantidade líquida"]),
+                "Valor real": (float(item["Valor real"]) if not item["Sem custo"] else None),
+            } for item in monthly_items]), hide_index=True, width="stretch",
+                column_config={"Valor real": st.column_config.NumberColumn("Valor real (R$)", format="R$ %.2f")})
 
 
 def exports(view, details, *, tokens=(), price_token=None, manual=None):
@@ -1073,6 +1155,7 @@ def exports(view, details, *, tokens=(), price_token=None, manual=None):
                 file_data = export_workbook(
                     view, details, card_status=card_status, material_conclusion=material_conclusion,
                     context=" · ".join(source_versions),
+                    issue_month_label=str(view["Competência baixa"].iloc[0]) if not view.empty and "Competência baixa" in view else "",
                     public_period=None if is_admin(st.session_state) else month_bounds(),
                 )
             st.download_button("Baixar Excel", file_data, FILENAME, MIME,
@@ -1260,7 +1343,7 @@ def render_exact_op(summary, details, positions):
     else:
         st.caption("Consulta individual · somente a OP informada")
         st.html(CARD_STYLE)
-        render_card(view.iloc[0], details, positions)
+        render_card(select_issue_month(view, issue_month()).iloc[0], details, positions)
     # Nunca encaminhar esta consulta para a listagem, indicadores ou Excel.
     return True
 
@@ -1329,7 +1412,7 @@ def render_view():
         if admin:
             period = period_control.date_input(
                 "Período", value=(), format="DD/MM/YYYY", key="fm_pmp_period",
-                help="Reporte usa a primeira data da OP no Relatório de OPs. Em Ambos, entra a OP se o reporte ou o faturamento estiver no período."
+                help="Reporte usa a primeira data da OP no Relatório de OPs. Em Ambos, entra a OP se o reporte ou o faturamento estiver no período. A baixa mensal usa o mês inteiro se o período estiver em uma única competência; caso contrário, usa o mês atual."
             )
         else:
             period = month_bounds()
@@ -1340,7 +1423,8 @@ def render_view():
             either_date=date_mode == "Ambos",
         )
         mode = render_order_mode(b, scoped, period_selected=bool(period))
-    view = filter_orders(scoped, query, mode)
+    month = issue_month(period)
+    view = select_issue_month(filter_orders(scoped, query, mode), month)
     filter_state = (query, mode, period, date_mode if period else None, tokens, admin)
     if st.session_state.get("fm_pmp_page_filters") != filter_state:
         st.session_state["fm_pmp_page_filters"] = filter_state
@@ -1352,7 +1436,12 @@ def render_view():
         for col, (label, field) in zip(cols, METRICS):
             col.metric(label, format_count(view[field].sum()))
         cols[-1].metric("Baixa efetiva total", money_text(effective_total(view["Valor real"])),
-                        help="Soma dos valores registrados no OPS para as OPs dos filtros aplicados.")
+                        help="Baixa acumulada dos filtros aplicados, incluindo outros meses.")
+        unavailable = int(view["Valor real mês"].isna().sum())
+        monthly_label = f"Baixa real {month:%m/%Y}" + (" (parcial)" if unavailable else "")
+        cols[-1].metric(monthly_label, money_text(monthly_total(view)),
+                        help="Soma dos movimentos com emissão na competência indicada, para as OPs dos filtros. "
+                             f"{unavailable} OP(s) sem valor mensal apurado não entram na soma.")
     if view.empty:
         st.info("Nenhuma OP corresponde aos filtros.")
         source_controls(tokens, price_token, admin=admin)

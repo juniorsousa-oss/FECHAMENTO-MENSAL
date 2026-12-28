@@ -38,6 +38,8 @@ OP_COLUMNS = (
     ("Itens a separar/conferir", "Separar/conferir", 16, COUNT),
     ("Baixa prevista (R$)", "Valor previsto", 18, MONEY),
     ("Baixa real (R$)", "Valor real", 18, MONEY),
+    ("Baixa real mês (R$)", "Valor real mês", 20, MONEY),
+    ("Materiais no mês", "Materiais baixados mês", 16, COUNT),
 )
 ITEM_COLUMNS = (
     ("OP", "OP", 15, "@"), ("Código", "Código", 12, "@"),
@@ -53,7 +55,7 @@ ACTIONS = ("Falta baixar", "Baixa a maior", "Validar antes", "Revisar fluxo", "S
 TONE = {"Falta baixar": "warning", "Baixa a maior": "danger", "Validar antes": "info",
         "Revisar fluxo": "info", "Separar/conferir": "body"}
 EPS = 0.000001
-OP_BANDS = (("Identificação da OP", 4), ("Situação dos materiais", 4), ("Valores de baixa", 2))
+OP_BANDS = (("Identificação da OP", 4), ("Situação dos materiais", 4), ("Valores de baixa", 4))
 ITEM_BANDS = (("Identificação do material", 3), ("Tratativa", 3),
               ("Quantidades por lote", 3), ("Orientação", 1))
 
@@ -286,7 +288,7 @@ def _item_rows(source, *, has_ops, stale_ops=False):
 
 
 def export_workbook(view, details, *, card_status=None, material_conclusion=None,
-                    context="", stale_orders=(), public_period=None):
+                    context="", stale_orders=(), public_period=None, issue_month_label=""):
     """Gera a lista de ação dos filtros; quantidades no resumo contam materiais, não unidades."""
     if public_period is not None:
         start, end = public_period
@@ -299,6 +301,8 @@ def export_workbook(view, details, *, card_status=None, material_conclusion=None
         # público não expõe a data de faturamento fora da competência.
         view.loc[~in_month.loc[view.index], "DT FAT."] = ""
         context = f"Mês atual · {start:%m/%Y}"
+    if issue_month_label:
+        context += f" · Competência da baixa: {issue_month_label}"
     output = BytesIO()
     book = Workbook(write_only=True)
     ws_ops = _worksheet(book, "OPs Geral", OP_COLUMNS, OP_BANDS, context, "B")
