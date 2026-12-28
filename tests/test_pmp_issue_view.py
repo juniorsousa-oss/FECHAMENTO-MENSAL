@@ -810,6 +810,7 @@ class TestMonthlyIssue(unittest.TestCase):
         self.assertEqual(issue_month((date(2026,10,29),date(2026,10,30))),date(2026,10,1))
         self.assertIn("Baixa real 12/2026",cost_summary(december.iloc[0]))
         self.assertIn("R$ 9.400,82",cost_summary(december.iloc[0]))
+        self.assertNotIn("materiais movimentados", cost_summary(december.iloc[0]))
         for bad in (entry("00000005","","1","20"),entry("00000005","2026-12-02","1",None)):
             s,_ = calculate({op:ctx},set(),[],*summarize_ops(ledger+[bad]))
             bad_view = select_issue_month(s,date(2026,12,1))

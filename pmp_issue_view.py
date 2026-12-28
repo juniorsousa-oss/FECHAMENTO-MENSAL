@@ -1061,11 +1061,8 @@ def cost_summary(row):
         cents = money_text(row.get(field))
         kind = "real" if field == "Valor real mês" else "planned"
         hint = str(row.get("Aviso baixa mês") or hint) if field == "Valor real mês" else hint
-        count = row.get("Materiais baixados mês")
-        subtitle = (f'<span>{int(count)} materiais movimentados</span>'
-                    if field == "Valor real mês" and pd.notna(count) else "")
         values.append(f'<div class="fm-op-cost-{kind}" title="{escape(hint)}">'
-                      f'<small>{escape(label)}</small><strong>{cents}</strong>{subtitle}</div>')
+                      f'<small>{escape(label)}</small><strong>{cents}</strong></div>')
     pending = row.get("Pend. separação")
     if pd.notna(pending) and pending > 0:
         cents = money_text(row.get("Valor previsto a separar"))
