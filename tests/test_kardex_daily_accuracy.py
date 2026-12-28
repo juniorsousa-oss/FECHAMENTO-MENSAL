@@ -99,3 +99,30 @@ class DailyAccuracyTests(TestCase):
         sync["kardex_s2"]["status"] = "ATENÇÃO"
         with self.assertRaisesRegex(daily.PreviewUnavailable, "não aplicada"):
             daily.checked_receipts(raw, norm, sync, TODAY)
+
+    @mock.patch("stock_accuracy_daily.conditions.classify", side_effect=lambda rows, _: rows)
+    def test_outside_s2_errors_do_not_block_preview(self, classify):
+        f = pd.DataFrame([
+            ["CODIGO", "TP", "", "", "", "", "ARMZ", "SALDO EM ESTOQUE", "", "", "VALOR EM ESTOQUE"],
+            [1, "MP", "", "", "", "", "S2", 1, "", "", 100],
+            [2, "MP", "", "", "", "", "S2", 7, "", "", 100],
+            [5, "PA", "", "", "", "", "E2", 0, "", "", -100],
+            [3, "MP", "", "", "", "", "EP", -2, "", "", -10],
+            [4, "MP", "", "", "", "", "20", "inválido", "", "", "inválido"],
+        ])
+        raw, norm, sync = valid_sources()
+        sync["analitico"].update(status="ATENÇÃO", rows_count=2, error_message="3 inconsistência(s)")
+        receipts = daily.checked_receipts(raw, norm, sync, TODAY)
+        motions = [("AJUSTE DE ESTOQUE", {}), ("AJUSTE DE ESTOQUE", {"armazem": "E2"})]
+        result = daily.compute(model(*motions), {"planilha_setta": {"inicio": "2026-11-01"}}, f, receipts, TODAY)
+        self.assertEqual((result["valor"], result["movimentos_ajuste"], result["codigos_saldo_positivo"]), (50, 1, 2))
+        # A missing/unknown warehouse cannot prove exclusion from S2.
+        for value in ("", "S?", "S2"):
+            invalid = f.copy()
+            invalid.iloc[3, 6] = value
+            with self.assertRaisesRegex(daily.PreviewUnavailable, "somente de custo"):
+                daily._check_analitico_warning(invalid, receipts["analitico"])
+        # All warning counts, including ignored warehouse issues, must match exactly.
+        for change in ({"sync_rows": 1}, {"sync_warning": "1 inconsistência(s)"}):
+            with self.assertRaisesRegex(daily.PreviewUnavailable, "somente de custo"):
+                daily._check_analitico_warning(f, {**receipts["analitico"], **change})

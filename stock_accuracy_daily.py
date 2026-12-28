@@ -49,7 +49,7 @@ def checked_receipts(raw, normalized, consumed, today: date) -> dict:
         token = central.source_token(source)
         status = sync.get("status")
         # ATENÇÃO is deliberately allowed only for an applied Analítico. The
-        # downloaded version must pass the exact, value-only proof below.
+        # downloaded version must prove that no warning affects S2 balances.
         allowed = ("ATUALIZADO", "ATENÇÃO") if key == "analitico" else ("ATUALIZADO",)
         if status not in allowed or sync.get("version_token") != token:
             raise PreviewUnavailable(f"{label}: versão {version} ainda não aplicada no Fechamento.")
@@ -67,13 +67,22 @@ def _check_analitico_warning(frame: pd.DataFrame, receipt: dict):
         errors = parsed["errors"]
     except (ValueError, KeyError, TypeError):
         raise PreviewUnavailable("O Analítico aplicado tem falha de estrutura ou conteúdo.") from None
+    # Reconcile the entire file with the applied receipt first; never ignore
+    # unknown rows or a changed file just because this indicator is S2-only.
+    # E2, EP and 20 are the other explicit warehouse codes in this workflow.
+    known_outside_s2 = {"E2", "EP", "20"}
+    relevant = [
+        error for error in errors
+        if str(error.get("armz") or "").strip().upper() not in known_outside_s2
+    ]
     if (not errors or receipt.get("sync_rows") != parsed["valid_rows"]
             or receipt.get("sync_warning") != f"{len(errors)} inconsistência(s)"
-            or any(error.get("motivo") != "SEM CUSTO OU VALOR NEGATIVO"
-                   for error in errors)):
+            or any(str(error.get("armz") or "").strip().upper() != "S2"
+                   or error.get("motivo") != "SEM CUSTO OU VALOR NEGATIVO"
+                   for error in relevant)):
         raise PreviewUnavailable(
             "Atenção no Analítico: não foi possível comprovar que as inconsistências "
-            "são somente de custo, sem impacto no saldo do S2."
+            "são somente de custo no S2 ou pertencem a outros armazéns identificados."
         )
 
 
@@ -240,7 +249,10 @@ def render(today: date):
     b.metric("CÓDIGOS COM SALDO POSITIVO", f"{result['codigos_saldo_positivo']:,}".replace(",", "."))
     c.metric("AJUSTES DO KARDEX", f"{result['movimentos_ajuste']:,}".replace(",", "."))
     if result["analitico"]["sync_status"] == "ATENÇÃO":
-        st.caption("O Analítico tem apontamentos apenas de custo; a prévia usa os saldos validados.")
+        st.caption(
+            "O Analítico tem apontamentos de custo no S2 ou inconsistências em outros armazéns. "
+            "A prévia considera exclusivamente os saldos do S2."
+        )
     st.caption(
         f"Kardex S2 v{result['kardex']['version']}: {result['inicio']:%d/%m} a {result['corte']:%d/%m/%Y}. "
         f"Analítico v{result['analitico']['version']} recebido em {result['analitico']['received']:%d/%m às %Hh%M}. "
