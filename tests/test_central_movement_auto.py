@@ -51,6 +51,43 @@ class TestAutomaticMovementRefresh(TestCase):
         with self.assertRaisesRegex(ValueError, "data futura"):
             a._current_subset(_parsed([_row("2026-12-12")]), TODAY)
 
+    def test_manual_prior_open_ops_can_be_confirmed_at_year_rollover(self):
+        today = date(2027, 1, 2)
+        entry = _state()["ops"]
+        previous = _oprow("2026-11-30")
+        december = _oprow("2026-12-31")
+        fresh = _parsed([previous, december], ops=True)
+        with patch.object(a.feeds, "load_parsed", return_value=fresh), \
+             patch.object(a.ops, "load", return_value=fresh), \
+             patch.object(a.ops, "read_meta", return_value=fresh["meta"]), \
+             patch.object(a.ops, "save") as save, \
+             patch.object(a.feeds, "verify_current"), \
+             patch.object(a.feeds, "mark_applied") as mark:
+            self.assertEqual(a.ops_open_month_choices(today, lambda: ["2026-11"]), ["2027-01", "2026-12"])
+            part = a.load_open_ops(entry, today, lambda: ["2026-11"], target_month="2026-12")
+            self.assertEqual([r["data"] for r in part["rows"]], ["2026-12-31"])
+            preview = a.plan_open_ops(part, fresh, today, lambda: ["2026-11"], target_month="2026-12")
+            self.assertIn(previous, preview["candidate"]["rows"])
+            result = a.commit_reviewed_open_ops(part, entry, today, lambda: ["2026-11"], allow,
+                       expected_previous_sha=preview["impact"]["sha256_anterior"], target_month="2026-12")
+            self.assertFalse(result["saved"])
+            save.assert_not_called()
+            mark.assert_called_once_with("ops", entry, 1)
+
+    def test_manual_prior_ops_refuses_closed_older_or_mixed_current_month(self):
+        today = date(2027, 1, 2)
+        entry = _state()["ops"]
+        fresh = _parsed([_oprow("2026-12-31"), _oprow("2027-01-02")], ops=True)
+        with patch.object(a.feeds, "load_parsed", return_value=fresh):
+            with self.assertRaisesRegex(a.ReviewRequired, "encerrada"):
+                a.load_open_ops(entry, today, lambda: ["2026-12-01"], target_month="2026-12")
+            with self.assertRaisesRegex(a.ReviewRequired, "imediatamente anterior"):
+                a.load_open_ops(entry, today, lambda: [], target_month="2026-11")
+            with self.assertRaisesRegex(a.ReviewRequired, "mês corrente"):
+                a.load_open_ops(entry, today, lambda: [], target_month="2026-12")
+            part = a.load_open_ops(entry, today, lambda: [], target_month="2027-01")
+            self.assertEqual([r["data"] for r in part["rows"]], ["2027-01-02"])
+
     def test_exact_multiset_never_deletes_changes_or_deduplicates_implicitly(self):
         r1 = _row("2026-12-02")
         r2 = _row("2026-12-02", code="00000002")
