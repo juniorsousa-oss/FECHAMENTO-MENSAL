@@ -1458,9 +1458,23 @@ def render_ops_feeder(*, read_closed_months):
                 key="fm_issue_ops_file",
                 disabled=use_central,
             )
+        target_month = None
         if use_central:
             replace_mode = "period"
-            st.caption("A Central só pode substituir as datas do mês aberto. Meses anteriores ficam intactos.")
+            try:
+                choices = auto.ops_open_month_choices(today, read_closed_months)
+            except Exception:
+                st.error("Não foi possível verificar quais competências estão abertas.")
+                return
+            if not choices:
+                st.warning("Não há competência aberta disponível para aplicar o OPS.")
+                return
+            target_month = st.selectbox(
+                "Competência da carga OPS", choices,
+                format_func=lambda month: month[5:] + "/" + month[:4],
+                key="fm_central_ops_month_" + today.strftime("%Y-%m"),
+            )
+            st.caption("A Central substitui somente o período selecionado e ainda aberto. As demais datas permanecem intactas.")
         else:
             replace_mode = st.radio(
                 "CRITÉRIO DE SUBSTITUIÇÃO",
@@ -1485,7 +1499,7 @@ def render_ops_feeder(*, read_closed_months):
                 with st.spinner("Lendo movimentações e consolidando OP, produto, lote e data..."):
                     if use_central:
                         try:
-                            parsed_ops = auto.load_open_ops(entry, today, read_closed_months)
+                            parsed_ops = auto.load_open_ops(entry, today, read_closed_months, target_month=target_month)
                         except auto.ReviewRequired:
                             raise
                         except Exception as exc:
@@ -1545,7 +1559,7 @@ def render_ops_feeder(*, read_closed_months):
                         )) if current_ops else {}
                     )
                     if use_central:
-                        plan = auto.plan_open_ops(parsed_ops, previous_snapshot, today, read_closed_months)
+                        plan = auto.plan_open_ops(parsed_ops, previous_snapshot, today, read_closed_months, target_month=target_month)
                     else:
                         auto.assert_ops_periods_open(parsed_ops, previous_snapshot, replace_mode, read_closed_months)
                         plan = ops_lot_source.plan_period_replace(
@@ -1620,7 +1634,7 @@ def render_ops_feeder(*, read_closed_months):
                         "fm_ops_confirm_interval_" + replace_mode + "_"
                         + str(metadata.get("sha256") or "")[:12] + "_"
                         + str(current_ops.get("sha256") or "")[:12]
-                        + ("_" + entry["token"] if use_central else "")
+                        + ("_" + entry["token"] + "_" + target_month if use_central else "")
                     ),
                     value=False,
                 )
@@ -1641,6 +1655,7 @@ def render_ops_feeder(*, read_closed_months):
                             saved_ops = auto.commit_reviewed_open_ops(
                                 parsed_ops, entry, today, read_closed_months, can_write,
                                 expected_previous_sha=impact["sha256_anterior"],
+                                target_month=target_month,
                             )
                         else:
                             auto._assert_authorized(can_write)
