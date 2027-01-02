@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from threading import Lock
 from time import monotonic
@@ -62,8 +62,8 @@ def _ops_key(row):
     return (*ops._record_key(row), _number(row["quantidade"]), row.get("documento") or "")
 
 
-def _current_subset(parsed, today):
-    month = today.isoformat()[:7]
+def _current_subset(parsed, today, *, target_month=None):
+    month = target_month or today.isoformat()[:7]
     all_rows = parsed["rows"]
     dates = [date.fromisoformat(r["data"]) for r in all_rows]
     if any(d > today for d in dates):
@@ -99,8 +99,12 @@ def _overlap(rows, start, end):
     return [row for row in rows if start <= row["data"] <= end]
 
 
-def _assert_open(today, read_closed_months):
-    month = today.isoformat()[:7]
+def _assert_open(today, read_closed_months, *, target_month=None):
+    month = target_month or today.isoformat()[:7]
+    current = today.isoformat()[:7]
+    prior = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+    if month not in {current, prior}:
+        raise ReviewRequired("Selecione apenas a competência corrente ou a imediatamente anterior.")
     if month in {str(key)[:7] for key in read_closed_months()}:
         raise ReviewRequired("A competência corrente está encerrada. O histórico foi preservado.")
     return month
@@ -151,14 +155,29 @@ def _sync_kardex(key, entry, today, read_closed_months, can_write):
             .replace(",", "."))
 
 
-def load_open_ops(entry, today, read_closed_months):
-    """Read the official source but keep its current-month rows only."""
-    _assert_open(today, read_closed_months)
-    return _current_subset(feeds.load_parsed("ops", entry["token"]), today)
+def ops_open_month_choices(today, read_closed_months):
+    """The prior month is available only while it remains open."""
+    current = today.isoformat()[:7]
+    prior = (today.replace(day=1) - timedelta(days=1)).isoformat()[:7]
+    closed = {str(key)[:7] for key in read_closed_months()}
+    return [month for month in (current, prior) if month not in closed]
 
 
-def plan_open_ops(parsed, current, today, read_closed_months):
-    month = _assert_open(today, read_closed_months)
+def load_open_ops(entry, today, read_closed_months, *, target_month=None):
+    """Read the official source in an explicitly chosen open month."""
+    month = _assert_open(today, read_closed_months, target_month=target_month)
+    parsed = feeds.load_parsed("ops", entry["token"])
+    # The receipt is source-wide, so a prior-month-only commit must not mark a
+    # revision that also contains as-yet unapplied current-month movements.
+    if month != today.isoformat()[:7] and any(
+        row["data"][:7] == today.isoformat()[:7] for row in parsed["rows"]
+    ):
+        raise ReviewRequired("A fonte contém movimentos do mês corrente. Aplique a competência corrente primeiro.")
+    return _current_subset(parsed, today, target_month=month)
+
+
+def plan_open_ops(parsed, current, today, read_closed_months, *, target_month=None):
+    month = _assert_open(today, read_closed_months, target_month=target_month)
     if any(row["data"][:7] != month or row["data"] > today.isoformat()
            for row in parsed["rows"]):
         raise ReviewRequired("A revisão OPS aceita somente movimentos do mês aberto até hoje.")
@@ -193,10 +212,10 @@ def assert_ops_periods_open(parsed, current, replace_mode, read_closed_months):
 
 
 def apply_open_ops(parsed, entry, today, read_closed_months, can_write, *,
-                   expected_previous_sha=None, allow_reviewed=False):
+                   expected_previous_sha=None, allow_reviewed=False, target_month=None):
     _assert_authorized(can_write)
     current = ops.load()
-    plan = plan_open_ops(parsed, current, today, read_closed_months)
+    plan = plan_open_ops(parsed, current, today, read_closed_months, target_month=target_month)
     impact = plan["impact"]
     sha = impact["sha256_anterior"]
     if expected_previous_sha is not None and sha != expected_previous_sha:
@@ -209,7 +228,7 @@ def apply_open_ops(parsed, entry, today, read_closed_months, can_write, *,
             "Nada foi substituído. Revise em Configurações → Alimentadores → OPS."
         )
     feeds.verify_current("ops", entry["token"])
-    _assert_open(today, read_closed_months)
+    _assert_open(today, read_closed_months, target_month=target_month)
     _assert_authorized(can_write)
     if added or missing:
         result = ops.save(parsed, expected_previous_sha=sha)
@@ -225,12 +244,13 @@ def apply_open_ops(parsed, entry, today, read_closed_months, can_write, *,
 
 
 def commit_reviewed_open_ops(parsed, entry, today, read_closed_months, can_write, *,
-                             expected_previous_sha):
+                             expected_previous_sha, target_month=None):
     if not _LOCK.acquire(blocking=False):
         raise ReviewRequired("Já existe uma integração de movimentos em andamento. Tente novamente.")
     try:
         return apply_open_ops(parsed, entry, today, read_closed_months, can_write,
-                              expected_previous_sha=expected_previous_sha, allow_reviewed=True)
+                              expected_previous_sha=expected_previous_sha, allow_reviewed=True,
+                              target_month=target_month)
     finally:
         _LOCK.release()
 
